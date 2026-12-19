@@ -113,6 +113,8 @@ export default function Reader({book,onClose}:{book:Book;onClose:()=>void}){
  const [epubProgress,setEpubProgress]=useState(book.progress);
  const [bookFile,setBookFile]=useState<Blob|null>(null);
  const [epubRenditionReady,setEpubRenditionReady]=useState(false);
+ const [visiblePdfPages,setVisiblePdfPages]=useState(()=>new Set([Math.max(1,book.position||1)]));
+ const [pdfPageRatios,setPdfPageRatios]=useState<Record<number,number>>({});
  const [controls,setControls]=useState(true);
  const [showSettings,setShowSettings]=useState(false);
  const [fontSize,setFontSize]=useState(18);
@@ -129,7 +131,6 @@ export default function Reader({book,onClose}:{book:Book;onClose:()=>void}){
  const epubRef=useRef<HTMLDivElement>(null);
  const pdfStageRef=useRef<HTMLDivElement>(null);
  const renditionRef=useRef<any>(null);
- const loadedPdfPagesRef=useRef(new Set<number>());
  const selectedTextRef=useRef<Selection|null>(null);
  const progressRef=useRef<ReadingProgress>({
   bookId:book.id,
@@ -212,17 +213,41 @@ export default function Reader({book,onClose}:{book:Book;onClose:()=>void}){
   setControls(true);
  }
 
+ function capturePdfSelectionAfterTouch(){
+  window.setTimeout(capturePdfSelection,0);
+ }
+
+ function updatePdfPageRatio(pageNumber:number,originalWidth:number,originalHeight:number){
+  if(originalWidth<=0||originalHeight<=0)return;
+  const ratio=originalWidth/originalHeight;
+  setPdfPageRatios(current=>current[pageNumber]===ratio?current:{...current,[pageNumber]:ratio});
+ }
+
  function markPdfPageLoaded(pageNumber:number){
   const target=Math.min(Math.max(1,book.position||1),pages||book.totalPages||1);
-  if(pageNumber>target)return;
-  loadedPdfPagesRef.current.add(pageNumber);
-  for(let requiredPage=1;requiredPage<=target;requiredPage++){
-   if(!loadedPdfPagesRef.current.has(requiredPage))return;
-  }
-  setPdfRestoreReady(true);
+  if(pageNumber===target)setPdfRestoreReady(true);
  }
 
  useEffect(()=>{applyPdfHighlights()},[applyPdfHighlights]);
+
+ useEffect(()=>{
+  const stage=pdfStageRef.current;
+  if(book.format!=='PDF'||readerLayout!=='scroll'||!stage||!pages)return;
+  const observer=new IntersectionObserver(entries=>{
+   setVisiblePdfPages(current=>{
+    const next=new Set(current);
+    entries.forEach(entry=>{
+     const pageNumber=Number((entry.target as HTMLElement).dataset.page);
+     if(!pageNumber)return;
+     if(entry.isIntersecting)next.add(pageNumber);
+     else next.delete(pageNumber);
+    });
+    return next.size===current.size&&[...next].every(pageNumber=>current.has(pageNumber))?current:next;
+   });
+  },{root:stage,rootMargin:`${Math.max(stage.clientHeight,600)}px 0px`});
+  stage.querySelectorAll<HTMLElement>('.pdf-page-wrap').forEach(page=>observer.observe(page));
+  return()=>observer.disconnect();
+ },[book.format,readerLayout,pages,pdfReady,zoom]);
 
  const saveProgress=useCallback(async(patch:Partial<ReadingProgress>={},session?:Session,previousSession?:Session):Promise<boolean>=>{
   const next={...progressRef.current,...patch,bookId:book.id,updatedAt:Date.now()};
@@ -712,12 +737,14 @@ export default function Reader({book,onClose}:{book:Book;onClose:()=>void}){
    <button type="button" className="selection-dismiss" aria-label="Dismiss selection" onClick={()=>{setPendingSelection(null);selectedTextRef.current?.removeAllRanges();selectedTextRef.current=null}}><X size={15}/></button>
   </div>}
   {saveError&&<div className="reader-save-warning" role="status">{saveError}</div>}
-  {error?<div className="reader-error">{error}</div>:book.format==='PDF'?<div className={`pdf-stage ${readerLayout==='scroll'?'scroll-mode':''}`} ref={pdfStageRef} onMouseUp={capturePdfSelection} onTouchEnd={capturePdfSelection} onClick={handleReaderTap}>
-   {bookFile?<Document file={bookFile} onLoadSuccess={({numPages})=>{loadedPdfPagesRef.current.clear();setPdfRestoreReady(false);setPdfReady(true);setPages(numPages);setPage(current=>Math.min(Math.max(1,current),numPages))}} onLoadError={()=>setError('Unable to read this PDF. It may be corrupted or password protected.')} loading={<div className="reader-loading">Opening your book…</div>}>
+  {error?<div className="reader-error">{error}</div>:book.format==='PDF'?<div className={`pdf-stage ${readerLayout==='scroll'?'scroll-mode':''}`} ref={pdfStageRef} onMouseUp={capturePdfSelection} onTouchEnd={capturePdfSelectionAfterTouch} onClick={handleReaderTap}>
+   {bookFile?<Document file={bookFile} onLoadSuccess={({numPages})=>{setPdfRestoreReady(false);setPdfReady(true);setPages(numPages);setPage(current=>Math.min(Math.max(1,current),numPages));setVisiblePdfPages(new Set([Math.min(Math.max(1,book.position||1),numPages)]))}} onLoadError={()=>setError('Unable to read this PDF. It may be corrupted or password protected.')} loading={<div className="reader-loading">Opening your book…</div>}>
     {readerLayout==='scroll'&&pages>0?Array.from({length:pages},(_,i)=>{
      const pageNumber=i+1;
-     return <div className="pdf-page-wrap" data-page={pageNumber} key={pageNumber}><Page pageNumber={pageNumber} width={Math.min(window.innerWidth*.78,760)*zoom/100} renderTextLayer renderAnnotationLayer onLoadSuccess={()=>markPdfPageLoaded(pageNumber)} onRenderTextLayerSuccess={applyPdfHighlights}/></div>;
-    }):<div className="pdf-page-wrap" data-page={page}><Page pageNumber={Math.min(Math.max(1,page),pages||1)} width={Math.min(window.innerWidth*.78,760)*zoom/100} renderTextLayer renderAnnotationLayer onRenderTextLayerSuccess={applyPdfHighlights}/></div>}
+     const width=Math.min(window.innerWidth*.78,760)*zoom/100;
+     const ratio=pdfPageRatios[pageNumber]||0.707;
+     return <div className="pdf-page-wrap" data-page={pageNumber} key={pageNumber} style={{height:width/ratio}}>{visiblePdfPages.has(pageNumber)&&<Page pageNumber={pageNumber} width={width} devicePixelRatio={Math.min(window.devicePixelRatio||1,window.innerWidth<=760?1:2)} renderTextLayer renderAnnotationLayer onLoadSuccess={({originalWidth,originalHeight})=>{markPdfPageLoaded(pageNumber);updatePdfPageRatio(pageNumber,originalWidth,originalHeight)}} onRenderTextLayerSuccess={applyPdfHighlights}/>}</div>;
+    }):<div className="pdf-page-wrap" data-page={page}><Page pageNumber={Math.min(Math.max(1,page),pages||1)} width={Math.min(window.innerWidth*.78,760)*zoom/100} devicePixelRatio={Math.min(window.devicePixelRatio||1,window.innerWidth<=760?1:2)} renderTextLayer renderAnnotationLayer onRenderTextLayerSuccess={applyPdfHighlights}/></div>}
    </Document>:<div className="reader-loading">Opening your book…</div>}
   </div>:<div className="epub-stage" id="epub-view" ref={epubRef} onClick={handleReaderTap}>{!bookFile&&<div className="reader-loading">Opening your book…</div>}</div>}
   {controls&&<footer className="reader-bottom">

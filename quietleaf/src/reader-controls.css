@@ -80,6 +80,12 @@
  touch-action:manipulation;
 }
 
+.reader-shell>.pdf-stage .textLayer,
+.reader-shell>.pdf-stage .textLayer span {
+ -webkit-user-select:text;
+ user-select:text;
+}
+
 .reader-shell>.pdf-stage {padding:95px 10px 118px}
 
 .reader-shell>.epub-stage {
