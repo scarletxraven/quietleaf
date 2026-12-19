@@ -3,6 +3,12 @@ import ePub from 'epubjs';
 
 GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
 
+export async function preloadPdfWorker() {
+  const response = await fetch(GlobalWorkerOptions.workerSrc);
+  if (!response.ok) throw new Error(`PDF worker request failed with status ${response.status}`);
+  await response.body?.cancel();
+}
+
 export type ExtractedBookInfo = {
   title?: string;
   author?: string;
@@ -15,10 +21,14 @@ export async function extractBookInfo(file: Blob, format: 'PDF' | 'EPUB'): Promi
 }
 
 async function extractPdfInfo(file: Blob): Promise<ExtractedBookInfo> {
+  let loadingTask: ReturnType<typeof getDocument> | undefined;
   try {
-    const loadingTask = getDocument({ data: await file.arrayBuffer() });
+    loadingTask = getDocument({ data: await file.arrayBuffer() });
     const pdf = await loadingTask.promise;
-    const [page, metadata] = await Promise.all([pdf.getPage(1), pdf.getMetadata()]);
+    const [page, metadata] = await Promise.all([
+      pdf.getPage(1),
+      pdf.getMetadata().catch(() => undefined),
+    ]);
 
     const viewport = page.getViewport({ scale: 1 });
     const scale = Math.min(360 / viewport.width, 480 / viewport.height);
@@ -31,7 +41,7 @@ async function extractPdfInfo(file: Blob): Promise<ExtractedBookInfo> {
     if (!context) return {};
     await page.render({ canvasContext: context, viewport: renderedViewport }).promise;
 
-    const info = metadata.info as { Title?: unknown; Author?: unknown } | undefined;
+    const info = metadata?.info as { Title?: unknown; Author?: unknown } | undefined;
     return {
       title: typeof info?.Title === 'string' && info.Title.trim() ? info.Title.trim() : undefined,
       author: typeof info?.Author === 'string' && info.Author.trim() ? info.Author.trim() : undefined,
@@ -39,6 +49,8 @@ async function extractPdfInfo(file: Blob): Promise<ExtractedBookInfo> {
     };
   } catch {
     return {};
+  } finally {
+    if (loadingTask) await loadingTask.destroy();
   }
 }
 

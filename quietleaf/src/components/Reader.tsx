@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useLayoutEffect,useRef,useState,type CSSProperties} from 'react';
-import {ArrowLeft,Bookmark,ChevronLeft,ChevronRight,Minus,Plus,Settings,Check,StickyNote,MessageSquare,X} from 'lucide-react';
+import {Bookmark,ChevronLeft,ChevronRight,Minus,Plus,Settings,Check,StickyNote,MessageSquare,X} from 'lucide-react';
 import {Document,Page,pdfjs} from 'react-pdf';
 import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
@@ -103,7 +103,7 @@ function scrollToPdfLocation(stage:HTMLElement,location:PdfLocation){
  return true;
 }
 
-export default function Reader({book,onClose}:{book:Book;onClose:()=>void}){
+export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>void;transition?:'push'}){
  const {readerTheme,setReaderTheme,setReaderThemeLinked}=useStore();
  const [page,setPage]=useState(book.position||1);
  const [pageInput,setPageInput]=useState(String(book.position||1));
@@ -702,9 +702,9 @@ export default function Reader({book,onClose}:{book:Book;onClose:()=>void}){
   }
  }
 
- return <div className={`reader-shell reader-${readerTheme} ${controls?'':'reader-controls-hidden'}`}>
+ return <div className={`reader-shell reader-${readerTheme} ${controls?'':'reader-controls-hidden'} ${transition==='push'?'screen-enter-push':''}`}>
   <header className="reader-top">
-   <button className="reader-back" onClick={()=>void closeReader()}><ArrowLeft/><span>Library</span></button>
+   <button className="reader-back" aria-label="Back to library" onClick={()=>void closeReader()}><ChevronLeft/><span>Library</span></button>
    <div className="reader-title"><strong>{book.title}</strong><small>{book.author||book.format}</small></div>
    <div className="reader-actions">
     <button className="icon-button" aria-label="Bookmark this page" onClick={()=>{setNoteKind('bookmark');setNoteText('');setShowNote(true)}} title="Bookmark"><Bookmark/></button>
@@ -743,8 +743,8 @@ export default function Reader({book,onClose}:{book:Book;onClose:()=>void}){
      const pageNumber=i+1;
      const width=Math.min(window.innerWidth*.78,760)*zoom/100;
      const ratio=pdfPageRatios[pageNumber]||0.707;
-     return <div className="pdf-page-wrap" data-page={pageNumber} key={pageNumber} style={{height:width/ratio}}>{visiblePdfPages.has(pageNumber)&&<Page pageNumber={pageNumber} width={width} devicePixelRatio={Math.min(window.devicePixelRatio||1,window.innerWidth<=760?1:2)} renderTextLayer renderAnnotationLayer onLoadSuccess={({originalWidth,originalHeight})=>{markPdfPageLoaded(pageNumber);updatePdfPageRatio(pageNumber,originalWidth,originalHeight)}} onRenderTextLayerSuccess={applyPdfHighlights}/>}</div>;
-    }):<div className="pdf-page-wrap" data-page={page}><Page pageNumber={Math.min(Math.max(1,page),pages||1)} width={Math.min(window.innerWidth*.78,760)*zoom/100} devicePixelRatio={Math.min(window.devicePixelRatio||1,window.innerWidth<=760?1:2)} renderTextLayer renderAnnotationLayer onRenderTextLayerSuccess={applyPdfHighlights}/></div>}
+     return <div className="pdf-page-wrap" data-page={pageNumber} key={pageNumber} style={{height:width/ratio}}>{visiblePdfPages.has(pageNumber)&&<Page pageNumber={pageNumber} width={width} devicePixelRatio={Math.min(window.devicePixelRatio||1,2)} renderTextLayer renderAnnotationLayer onLoadSuccess={({originalWidth,originalHeight})=>{markPdfPageLoaded(pageNumber);updatePdfPageRatio(pageNumber,originalWidth,originalHeight)}} onRenderTextLayerSuccess={applyPdfHighlights}/>}</div>;
+    }):<div className="pdf-page-wrap" data-page={page}><Page pageNumber={Math.min(Math.max(1,page),pages||1)} width={Math.min(window.innerWidth*.78,760)*zoom/100} devicePixelRatio={Math.min(window.devicePixelRatio||1,2)} renderTextLayer renderAnnotationLayer onRenderTextLayerSuccess={applyPdfHighlights}/></div>}
    </Document>:<div className="reader-loading">Opening your book…</div>}
   </div>:<div className="epub-stage" id="epub-view" ref={epubRef} onClick={handleReaderTap}>{!bookFile&&<div className="reader-loading">Opening your book…</div>}</div>}
   {controls&&<footer className="reader-bottom">

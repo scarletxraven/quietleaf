@@ -1,6 +1,7 @@
 import {useEffect,useRef,useState} from 'react';
 import {RefreshCw,X} from 'lucide-react';
 import {registerSW} from 'virtual:pwa-register';
+import {preloadPdfWorker} from '../lib/covers';
 import './update-prompt.css';
 
 export default function UpdatePrompt(){
@@ -10,6 +11,14 @@ export default function UpdatePrompt(){
  const dialogRef=useRef<HTMLElement>(null);
 
  useEffect(()=>{
+  const preloadWorker=()=>{
+   if(!navigator.serviceWorker.controller)return;
+   void preloadPdfWorker().catch(error=>{
+    console.error('The PDF reader worker could not be cached for offline use.',error);
+   });
+  };
+  if('serviceWorker'in navigator)navigator.serviceWorker.addEventListener('controllerchange',preloadWorker);
+  preloadWorker();
   const update=registerSW({
    immediate:true,
    onNeedRefresh(){
@@ -29,11 +38,14 @@ export default function UpdatePrompt(){
   updateServiceWorker.current=update;
 
   return()=>{
-   navigator.serviceWorker.getRegistration().then(registration=>{
-    if(!registration)return;
-    const interval=(registration as ServiceWorkerRegistration&{__quietleafInterval?:number}).__quietleafInterval;
-    if(interval!==undefined)window.clearInterval(interval);
-   }).catch(()=>{});
+   if('serviceWorker'in navigator){
+    navigator.serviceWorker.removeEventListener('controllerchange',preloadWorker);
+    navigator.serviceWorker.getRegistration().then(registration=>{
+     if(!registration)return;
+     const interval=(registration as ServiceWorkerRegistration&{__quietleafInterval?:number}).__quietleafInterval;
+     if(interval!==undefined)window.clearInterval(interval);
+    }).catch(()=>{});
+   }
   };
  },[]);
 

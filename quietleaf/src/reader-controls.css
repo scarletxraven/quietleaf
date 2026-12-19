@@ -22,6 +22,18 @@
  transform:translateX(-50%);
 }
 
+.reader-back {
+ min-width:44px;
+ min-height:44px;
+ justify-content:center;
+ border-radius:50%;
+}
+
+.reader-back svg {
+ width:26px;
+ height:26px;
+}
+
 .reader-shell>.reader-bottom {
  bottom:8px;
  width:max-content;
