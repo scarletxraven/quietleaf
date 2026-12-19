@@ -1,0 +1,13 @@
+.stat-detail {
+ display:block;
+ margin-top:8px;
+ color:var(--muted);
+ font-size:9px;
+ line-height:1.4;
+}
+
+.activity-stats-error {
+ margin:-10px 0 18px;
+ color:#a9473f;
+ font-size:11px;
+}

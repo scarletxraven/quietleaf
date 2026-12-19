@@ -1,0 +1,60 @@
+.daily-goal-progress {
+ margin:17px 0 15px;
+ padding:13px;
+ border:1px solid var(--line);
+ border-radius:9px;
+ background:var(--bg);
+}
+
+.daily-goal-summary {
+ display:flex;
+ align-items:baseline;
+ justify-content:space-between;
+ gap:10px;
+}
+
+.daily-goal-summary strong {
+ font:22px Georgia,'Times New Roman',serif;
+ font-weight:500;
+}
+
+.daily-goal-summary span {
+ color:var(--muted);
+ font-size:11px;
+}
+
+.daily-goal-track {
+ height:7px;
+ margin:11px 0 9px;
+ overflow:hidden;
+ border-radius:8px;
+ background:var(--line);
+}
+
+.daily-goal-track span {
+ display:block;
+ height:100%;
+ border-radius:inherit;
+ background:#71947b;
+ transition:width .25s ease;
+}
+
+.daily-goal-message {
+ display:flex;
+ align-items:center;
+ gap:6px;
+ margin:0;
+ color:var(--muted);
+ font-size:10px;
+ line-height:1.5;
+}
+
+.daily-goal-message.is-complete {
+ color:var(--accent);
+ font-weight:600;
+}
+
+.daily-goal-error {
+ color:#a9473f;
+ font-size:10px;
+}

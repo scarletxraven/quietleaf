@@ -1,0 +1,742 @@
+import {useCallback,useEffect,useLayoutEffect,useRef,useState,type CSSProperties} from 'react';
+import {ArrowLeft,Bookmark,ChevronLeft,ChevronRight,Minus,Plus,Settings,Check,StickyNote,MessageSquare,X} from 'lucide-react';
+import {Document,Page,pdfjs} from 'react-pdf';
+import 'react-pdf/dist/Page/AnnotationLayer.css';
+import 'react-pdf/dist/Page/TextLayer.css';
+import '../reader-controls.css';
+import ePub from 'epubjs';
+import type {Book,Note,ReadingProgress,Session} from '../lib/db';
+import {db} from '../lib/db';
+import {useStore} from '../lib/store';
+import {highlightColor,highlightPalette,type HighlightColor} from '../lib/annotations';
+
+pdfjs.GlobalWorkerOptions.workerSrc=new URL('pdfjs-dist/build/pdf.worker.min.mjs',import.meta.url).toString();
+
+type PdfLocation=Pick<ReadingProgress,'position'|'scrollOffset'>;
+type PendingSelection={
+ label:string;
+ position:number;
+ startOffset?:number;
+ endOffset?:number;
+ epubCfi?:string;
+};
+
+type HighlightRegistry={set:(name:string,value:unknown)=>void;delete:(name:string)=>boolean};
+type HighlightConstructor=new(...ranges:Range[])=>unknown;
+
+function textOffset(root:HTMLElement,node:Node,offset:number){
+ if(!root.contains(node))return null;
+ const prefix=root.ownerDocument.createRange();
+ prefix.selectNodeContents(root);
+ try{
+  prefix.setEnd(node,offset);
+  return prefix.toString().length;
+ }catch{
+  return null;
+ }
+}
+
+function rangeAtTextOffsets(root:HTMLElement,startOffset:number,endOffset:number){
+ const walker=root.ownerDocument.createTreeWalker(root,NodeFilter.SHOW_TEXT);
+ let start:Text|null=null;
+ let end:Text|null=null;
+ let startIndex=0;
+ let endIndex=0;
+ let consumed=0;
+ let node:Node|null;
+ while((node=walker.nextNode())){
+  const text=node as Text;
+  const next=consumed+text.length;
+  if(!start&&startOffset<=next){start=text;startIndex=Math.max(0,startOffset-consumed)}
+  if(endOffset<=next){end=text;endIndex=Math.max(0,endOffset-consumed);break}
+  consumed=next;
+ }
+ if(!start||!end)return null;
+ try{
+  const range=root.ownerDocument.createRange();
+  range.setStart(start,Math.min(startIndex,start.length));
+  range.setEnd(end,Math.min(endIndex,end.length));
+  return range;
+ }catch{
+  return null;
+ }
+}
+
+function pdfTextOffset(root:HTMLElement,range:Range,atStart:boolean){
+ const node=atStart?range.startContainer:range.endContainer;
+ const offset=atStart?range.startOffset:range.endOffset;
+ return textOffset(root,node,offset);
+}
+
+function readingAnchorY(stage:HTMLElement){
+ const shell=stage.closest<HTMLElement>('.reader-shell');
+ const header=shell?.querySelector<HTMLElement>('.reader-top');
+ return (shell?.getBoundingClientRect().top||0)+(header?.offsetTop||0)+(header?.offsetHeight||65)+20;
+}
+
+function readPdfLocation(stage:HTMLElement):PdfLocation|null{
+ const pages=Array.from(stage.querySelectorAll<HTMLElement>('[data-page]'));
+ if(!pages.length)return null;
+ const anchor=readingAnchorY(stage);
+ const current=pages.find(page=>{
+  const paper=page.querySelector<HTMLElement>('.react-pdf__Page');
+  return paper&&paper.getBoundingClientRect().bottom>anchor;
+ })||pages.at(-1);
+ const paper=current?.querySelector<HTMLElement>('.react-pdf__Page');
+ const rect=paper?.getBoundingClientRect();
+ if(!current||!rect||rect.height<=0)return null;
+ return {
+  position:Number(current.dataset.page),
+  scrollOffset:Math.max(0,Math.min(1,(anchor-rect.top)/rect.height))
+ };
+}
+
+function scrollToPdfLocation(stage:HTMLElement,location:PdfLocation){
+ const page=stage.querySelector<HTMLElement>(`[data-page="${location.position}"]`);
+ const paper=page?.querySelector<HTMLElement>('.react-pdf__Page');
+ const rect=paper?.getBoundingClientRect();
+ if(!rect||rect.height<=0)return false;
+ const stageRect=stage.getBoundingClientRect();
+ const pageTop=rect.top-stageRect.top+stage.scrollTop;
+ const anchorOffset=readingAnchorY(stage)-stageRect.top;
+ stage.scrollTop=Math.max(0,pageTop+location.scrollOffset*rect.height-anchorOffset);
+ return true;
+}
+
+export default function Reader({book,onClose}:{book:Book;onClose:()=>void}){
+ const {readerTheme,setReaderTheme,setReaderThemeLinked}=useStore();
+ const [page,setPage]=useState(book.position||1);
+ const [pageInput,setPageInput]=useState(String(book.position||1));
+ const [pages,setPages]=useState(book.totalPages||0);
+ const [pdfReady,setPdfReady]=useState(false);
+ const [pdfRestoreReady,setPdfRestoreReady]=useState(false);
+ const [epubProgress,setEpubProgress]=useState(book.progress);
+ const [bookFile,setBookFile]=useState<Blob|null>(null);
+ const [epubRenditionReady,setEpubRenditionReady]=useState(false);
+ const [controls,setControls]=useState(true);
+ const [showSettings,setShowSettings]=useState(false);
+ const [fontSize,setFontSize]=useState(18);
+ const [zoom,setZoom]=useState(100);
+ const [readerLayout,setReaderLayout]=useState<'scroll'|'pages'>('scroll');
+ const [noteText,setNoteText]=useState('');
+ const [noteKind,setNoteKind]=useState<'note'|'bookmark'|'highlight'>('note');
+ const [showNote,setShowNote]=useState(false);
+ const [notes,setNotes]=useState<Note[]>([]);
+ const [pendingSelection,setPendingSelection]=useState<PendingSelection|null>(null);
+ const [selectedColor,setSelectedColor]=useState<HighlightColor>('yellow');
+ const [error,setError]=useState('');
+ const [saveError,setSaveError]=useState('');
+ const epubRef=useRef<HTMLDivElement>(null);
+ const pdfStageRef=useRef<HTMLDivElement>(null);
+ const renditionRef=useRef<any>(null);
+ const loadedPdfPagesRef=useRef(new Set<number>());
+ const selectedTextRef=useRef<Selection|null>(null);
+ const progressRef=useRef<ReadingProgress>({
+  bookId:book.id,
+  progress:book.progress,
+  position:book.position,
+  scrollOffset:book.scrollOffset,
+  totalPages:book.totalPages,
+  completed:book.completed,
+  readingSeconds:book.readingSeconds,
+  pagesRead:book.pagesRead,
+  epubCfi:book.epubCfi,
+  updatedAt:Date.now()
+ });
+ const restoredScrollRef=useRef(false);
+ const pendingChromePositionRef=useRef<PdfLocation|null>(null);
+ const pendingZoomPositionRef=useRef<PdfLocation|null>(null);
+ const lastTapRef=useRef(0);
+ const appliedEpubAnnotationsRef=useRef(new Set<string>());
+ const readingTapHandlerRef=useRef<()=>void>(()=>{});
+ const furthestTrackedPageRef=useRef(book.position||1);
+ const epubInitialPageResolvedRef=useRef(book.format!=='EPUB');
+ const furthestEpubIndexRef=useRef<number|null>(null);
+ const furthestEpubProgressRef=useRef(0);
+ const furthestEpubPageRef=useRef(book.position||1);
+
+ useEffect(()=>{
+  let cancelled=false;
+  db.notes().then(allNotes=>{
+   if(!cancelled)setNotes(allNotes.filter(note=>note.bookId===book.id));
+  }).catch(()=>{
+   if(!cancelled)setSaveError('Saved notes and highlights could not be loaded.');
+  });
+  return()=>{cancelled=true};
+ },[book.id]);
+
+ const applyPdfHighlights=useCallback(()=>{
+  const css=window.CSS as typeof CSS&{highlights?:HighlightRegistry};
+  const HighlightClass=(window as Window&{Highlight?:HighlightConstructor}).Highlight;
+  const registry=css.highlights;
+  if(!registry||!HighlightClass)return;
+  for(const color of highlightPalette)registry.delete(`quietleaf-highlight-${color.id}`);
+  const rangesByColor=new Map<HighlightColor,Range[]>();
+  const wrappers=document.querySelectorAll<HTMLElement>('.reader-shell .pdf-page-wrap');
+  wrappers.forEach(wrapper=>{
+   const pageNumber=Number(wrapper.dataset.page);
+   const textLayer=wrapper.querySelector<HTMLElement>('.textLayer');
+   if(!textLayer)return;
+   notes.filter(note=>note.kind==='highlight'&&note.position===pageNumber&&note.startOffset!==undefined&&note.endOffset!==undefined).forEach(note=>{
+    const range=rangeAtTextOffsets(textLayer,note.startOffset!,note.endOffset!);
+    if(!range)return;
+    const color=highlightPalette.find(item=>item.id===note.color)?.id||'yellow';
+    const colorRanges=rangesByColor.get(color)||[];
+    colorRanges.push(range);
+    rangesByColor.set(color,colorRanges);
+   });
+  });
+  rangesByColor.forEach((ranges,color)=>registry.set(`quietleaf-highlight-${color}`,new HighlightClass(...ranges)));
+ },[notes]);
+
+ function capturePdfSelection(){
+  const selection=window.getSelection();
+  if(!selection||selection.isCollapsed||!selection.toString().trim())return;
+  const range=selection.getRangeAt(0);
+  const anchor=range.commonAncestorContainer.nodeType===Node.ELEMENT_NODE
+   ?range.commonAncestorContainer as Element
+   :range.commonAncestorContainer.parentElement;
+  const wrapper=anchor?.closest<HTMLElement>('.pdf-page-wrap');
+  const textLayer=wrapper?.querySelector<HTMLElement>('.textLayer');
+  if(!wrapper||!textLayer)return;
+  const startOffset=pdfTextOffset(textLayer,range,true);
+  const endOffset=pdfTextOffset(textLayer,range,false);
+  if(startOffset===null||endOffset===null||endOffset<=startOffset)return;
+  selectedTextRef.current=selection;
+  setPendingSelection({
+   label:selection.toString().trim(),
+   position:Number(wrapper.dataset.page)||page,
+   startOffset,
+   endOffset
+  });
+  setControls(true);
+ }
+
+ function markPdfPageLoaded(pageNumber:number){
+  const target=Math.min(Math.max(1,book.position||1),pages||book.totalPages||1);
+  if(pageNumber>target)return;
+  loadedPdfPagesRef.current.add(pageNumber);
+  for(let requiredPage=1;requiredPage<=target;requiredPage++){
+   if(!loadedPdfPagesRef.current.has(requiredPage))return;
+  }
+  setPdfRestoreReady(true);
+ }
+
+ useEffect(()=>{applyPdfHighlights()},[applyPdfHighlights]);
+
+ const saveProgress=useCallback(async(patch:Partial<ReadingProgress>={},session?:Session,previousSession?:Session):Promise<boolean>=>{
+  const next={...progressRef.current,...patch,bookId:book.id,updatedAt:Date.now()};
+  progressRef.current=next;
+  try{
+   if(session)await db.saveCheckpoint(next,session,previousSession);
+   else await db.putProgress(next);
+   setSaveError('');
+   return true;
+  }catch{
+   setSaveError('Reading progress could not be saved. Check available browser storage.');
+   return false;
+  }
+ },[book.id]);
+
+ useEffect(()=>{
+  let cancelled=false;
+  db.bookFile(book.id).then(file=>{
+   if(cancelled)return;
+   if(!file){setError('The stored book file could not be found on this device.');return}
+   setBookFile(file);
+  }).catch(()=>{
+   if(!cancelled)setError('The stored book file could not be opened from this device.');
+  });
+  return()=>{cancelled=true};
+ },[book.id]);
+
+ useEffect(()=>{db.setting<'scroll'|'pages'>('readerLayout','scroll').then(setReaderLayout)},[]);
+
+ useEffect(()=>{
+  const startedAt=Date.now();
+  let session:Session={id:crypto.randomUUID(),bookId:book.id,startedAt,endedAt:null,seconds:0};
+  const baseReadingSeconds=book.readingSeconds;
+  let totalSessionSeconds=0;
+  let lastTick=startedAt;
+  let wasVisible=document.visibilityState==='visible';
+
+  const checkpoint=async(closeSession=false)=>{
+   const now=Date.now();
+   const elapsed=Math.floor((now-lastTick)/1000);
+   const countedSeconds=wasVisible&&elapsed>0&&elapsed<90?elapsed:0;
+   let previousSession:Session|undefined;
+   if(new Date(session.startedAt).toDateString()!==new Date(now).toDateString()){
+    const midnight=new Date(now);
+    midnight.setHours(0,0,0,0);
+    const secondsBeforeMidnight=countedSeconds>0&&lastTick<midnight.getTime()
+     ?Math.min(countedSeconds,Math.floor((midnight.getTime()-lastTick)/1000))
+     :0;
+    session={...session,seconds:session.seconds+secondsBeforeMidnight,endedAt:midnight.getTime()};
+    if(session.seconds>0)previousSession=session;
+    session={id:crypto.randomUUID(),bookId:book.id,startedAt:midnight.getTime(),endedAt:null,seconds:countedSeconds-secondsBeforeMidnight};
+   }else{
+    session.seconds+=countedSeconds;
+   }
+   totalSessionSeconds+=countedSeconds;
+   lastTick=now;
+   wasVisible=document.visibilityState==='visible';
+   if(closeSession)session.endedAt=now;
+   const pdfLocation=pdfStageRef.current?readPdfLocation(pdfStageRef.current):null;
+   try{
+    await saveProgress(
+     {...(pdfLocation||{}),readingSeconds:baseReadingSeconds+totalSessionSeconds},
+     session.seconds>0?session:previousSession,
+     session.seconds>0?previousSession:undefined
+    );
+   }catch{
+    setSaveError('Reading activity could not be saved. Check available browser storage.');
+   }
+  };
+  const onVisibilityChange=()=>{void checkpoint()};
+  const onPageHide=()=>{void checkpoint(true)};
+  const interval=window.setInterval(()=>{if(document.visibilityState==='visible')void checkpoint()},15000);
+  document.addEventListener('visibilitychange',onVisibilityChange);
+  window.addEventListener('pagehide',onPageHide);
+  void db.touchBook(book.id,startedAt).catch(()=>setSaveError('Reading activity could not be saved.'));
+
+  return()=>{
+   window.clearInterval(interval);
+   document.removeEventListener('visibilitychange',onVisibilityChange);
+   window.removeEventListener('pagehide',onPageHide);
+   void checkpoint(true);
+  };
+ },[book.id,book.readingSeconds,saveProgress]);
+
+ useEffect(()=>{
+  const epubElement=epubRef.current;
+  if(book.format==='EPUB'&&bookFile&&epubElement){
+   let active=true;
+   let cleanup:()=>void=()=>{};
+   setEpubRenditionReady(false);
+   void bookFile.arrayBuffer().then(bookData=>{
+    if(!active)return;
+    try{
+    const rendition=ePub(bookData).renderTo(epubElement,{
+     width:'100%',
+     height:'100%',
+     flow:readerLayout==='scroll'?'scrolled-doc':'paginated',
+     spread:'none'
+    });
+    renditionRef.current=rendition;
+    setEpubRenditionReady(true);
+    const contentDocuments:Document[]=[];
+    const selectionHandlers=new Map<Document,()=>void>();
+    const clickHandlers=new Map<Document,()=>void>();
+    const hideControls=()=>{setControls(false);setShowSettings(false)};
+    rendition.hooks.content.register((contents:any)=>{
+     const contentDocument=contents.document as Document;
+     const toggleControls=()=>{
+      if(contentDocument.getSelection()?.toString().trim())return;
+      readingTapHandlerRef.current();
+     };
+     const captureSelection=()=>{
+      const selection=contentDocument.getSelection();
+      if(!selection||selection.isCollapsed||!selection.toString().trim())return;
+      const range=selection.getRangeAt(0);
+      selectedTextRef.current=selection;
+      setPendingSelection({
+       label:selection.toString().trim(),
+       position:progressRef.current.position||1,
+       epubCfi:contents.cfiFromRange(range)
+      });
+      setControls(true);
+     };
+     contentDocument.addEventListener('wheel',hideControls,{passive:true});
+     contentDocument.addEventListener('touchmove',hideControls,{passive:true});
+     contentDocument.addEventListener('click',toggleControls);
+     contentDocument.addEventListener('mouseup',captureSelection);
+     contentDocument.addEventListener('touchend',captureSelection);
+     contentDocuments.push(contentDocument);
+     selectionHandlers.set(contentDocument,captureSelection);
+     clickHandlers.set(contentDocument,toggleControls);
+    });
+    const onRelocated=(location:any)=>{
+     if(!active)return;
+     const current=location.start;
+     const displayed=current.displayed;
+     const progress=Math.max(0,Math.min(100,(current.percentage||0)*100));
+     const currentPage=displayed?.page||1;
+     const currentIndex=typeof current.index==='number'?current.index:0;
+     if(!epubInitialPageResolvedRef.current){
+      furthestTrackedPageRef.current=currentPage;
+      epubInitialPageResolvedRef.current=true;
+      furthestEpubIndexRef.current=currentIndex;
+      furthestEpubProgressRef.current=progress;
+      furthestEpubPageRef.current=currentPage;
+     }else{
+      const furthestIndex=furthestEpubIndexRef.current;
+      const advancedSection=furthestIndex!==null&&currentIndex>furthestIndex;
+      const advancedPage=furthestIndex===currentIndex&&progress>furthestEpubProgressRef.current&&currentPage>furthestEpubPageRef.current;
+      if(advancedSection||advancedPage){
+       const increment=advancedSection?1:currentPage-furthestEpubPageRef.current;
+       void saveProgress({pagesRead:progressRef.current.pagesRead+increment});
+       furthestEpubIndexRef.current=currentIndex;
+       furthestEpubProgressRef.current=progress;
+       furthestEpubPageRef.current=currentPage;
+      }
+     }
+     setPage(currentPage);
+     setEpubProgress(progress);
+     void saveProgress({
+      epubCfi:current.cfi,
+      position:displayed?.page||1,
+      progress
+     });
+    };
+    rendition.on('relocated',onRelocated);
+    void rendition.display(progressRef.current.epubCfi||undefined).catch(()=>{
+     if(active)setError('This EPUB could not be opened. The file may be damaged or use an unsupported feature.');
+    });
+    cleanup=()=>{
+     rendition.off('relocated',onRelocated);
+     contentDocuments.forEach(contentDocument=>{
+      contentDocument.removeEventListener('wheel',hideControls);
+      contentDocument.removeEventListener('touchmove',hideControls);
+      const captureSelection=selectionHandlers.get(contentDocument);
+      if(captureSelection){
+       contentDocument.removeEventListener('mouseup',captureSelection);
+       contentDocument.removeEventListener('touchend',captureSelection);
+      }
+      const toggleControls=clickHandlers.get(contentDocument);
+      if(toggleControls)contentDocument.removeEventListener('click',toggleControls);
+     });
+     rendition.destroy();
+     renditionRef.current=null;
+     appliedEpubAnnotationsRef.current.clear();
+    };
+    }catch{
+     if(active)setError('This EPUB could not be opened. The file may be damaged or use an unsupported feature.');
+    }
+   }).catch(()=>{
+    if(active)setError('This EPUB could not be opened. The file may be damaged or use an unsupported feature.');
+   });
+   return()=>{
+    active=false;
+    cleanup();
+   };
+  }
+ },[book.format,bookFile,readerLayout,saveProgress]);
+
+ useEffect(()=>{
+  const rendition=renditionRef.current;
+  if(book.format!=='EPUB'||!rendition||!epubRenditionReady)return;
+  appliedEpubAnnotationsRef.current.forEach(cfi=>rendition.annotations.remove(cfi,'highlight'));
+  appliedEpubAnnotationsRef.current.clear();
+  notes.filter((note):note is Note&{epubCfi:string}=>note.kind==='highlight'&&typeof note.epubCfi==='string'&&note.epubCfi.length>0).forEach(note=>{
+   const color=highlightPalette.find(item=>item.id===note.color)?.id||'yellow';
+   rendition.annotations.remove(note.epubCfi,'highlight');
+   rendition.annotations.add('highlight',note.epubCfi,{},undefined,`quietleaf-highlight-${color}`,{
+    fill:highlightColor(color),
+    'fill-opacity':'0.38',
+    'mix-blend-mode':'multiply'
+   });
+   appliedEpubAnnotationsRef.current.add(note.epubCfi);
+  });
+ },[book.format,epubRenditionReady,notes,readerLayout]);
+
+ useEffect(()=>{
+  if(renditionRef.current){
+   const palette:Record<string,{color:string;background:string}>={
+    light:{color:'#292d29',background:'#ffffff'},
+    dark:{color:'#f2f2f2',background:'#050505'},
+    'warm-dark':{color:'#f0dfcf',background:'#241c17'},
+    sepia:{color:'#4c3d2c',background:'#f0e5cf'},
+    night:{color:'#dce5ef',background:'#202b38'}
+   };
+   const c=palette[readerTheme];
+   renditionRef.current.themes.default({
+    body:{
+     color:c.color,
+     background:c.background,
+     'font-size':`${fontSize}px`,
+     'line-height':'1.65',
+     'font-family':'Georgia, serif'
+    }
+   });
+  }
+ },[fontSize,readerTheme]);
+
+ useEffect(()=>{
+  if(book.format!=='PDF'||!pages)return;
+  const progress=pages?Math.min(100,page/pages*100):progressRef.current.progress;
+  void saveProgress({position:page,progress,totalPages:pages||progressRef.current.totalPages});
+ },[book.format,page,pages,saveProgress]);
+
+ useEffect(()=>{
+  if(book.format!=='PDF')return;
+  if(!epubInitialPageResolvedRef.current)return;
+  const furthestPage=furthestTrackedPageRef.current;
+  if(page<=furthestPage)return;
+  furthestTrackedPageRef.current=page;
+  void saveProgress({pagesRead:progressRef.current.pagesRead+page-furthestPage});
+ },[book.format,page,saveProgress]);
+
+ useEffect(()=>{
+  if(book.format!=='PDF'||readerLayout!=='scroll'||!pdfReady||!pdfRestoreReady||!pages||!pdfStageRef.current)return;
+  const stage=pdfStageRef.current;
+  let frame=0;
+  let saveTimeout=0;
+  let intentTimeout=0;
+  let userScrollIntent=false;
+  const markUserScrollIntent=()=>{
+   userScrollIntent=true;
+   window.clearTimeout(intentTimeout);
+   intentTimeout=window.setTimeout(()=>{userScrollIntent=false},300);
+  };
+  const saveCurrentLocation=()=>{
+   const location=readPdfLocation(stage);
+   if(location)void saveProgress({
+    ...location,
+    progress:Math.min(100,location.position/pages*100),
+    totalPages:pages
+   });
+  };
+  const updateVisiblePage=()=>{
+   cancelAnimationFrame(frame);
+   frame=requestAnimationFrame(()=>{
+    const location=readPdfLocation(stage);
+    if(!location)return;
+    setPage(location.position);
+    setPageInput(String(location.position));
+    progressRef.current={...progressRef.current,...location};
+    if(userScrollIntent&&controls){
+     userScrollIntent=false;
+     pendingChromePositionRef.current=location;
+     setControls(false);
+     setShowSettings(false);
+    }
+    window.clearTimeout(saveTimeout);
+    saveTimeout=window.setTimeout(saveCurrentLocation,400);
+   });
+  };
+  const onPointerDown=(event:PointerEvent)=>{
+   if(event.clientX>=stage.getBoundingClientRect().right-18)markUserScrollIntent();
+  };
+  stage.addEventListener('wheel',markUserScrollIntent,{passive:true});
+  stage.addEventListener('touchmove',markUserScrollIntent,{passive:true});
+  stage.addEventListener('pointerdown',onPointerDown);
+  stage.addEventListener('scroll',updateVisiblePage,{passive:true});
+  updateVisiblePage();
+  return()=>{
+   stage.removeEventListener('wheel',markUserScrollIntent);
+   stage.removeEventListener('touchmove',markUserScrollIntent);
+   stage.removeEventListener('pointerdown',onPointerDown);
+   stage.removeEventListener('scroll',updateVisiblePage);
+   cancelAnimationFrame(frame);
+   window.clearTimeout(intentTimeout);
+   window.clearTimeout(saveTimeout);
+   saveCurrentLocation();
+  };
+ },[book.format,readerLayout,pages,pdfReady,pdfRestoreReady,controls,saveProgress]);
+
+ useEffect(()=>{
+  if(book.format!=='PDF'||readerLayout!=='scroll'||!pdfReady||!pdfRestoreReady||!pages||restoredScrollRef.current)return;
+  const stage=pdfStageRef.current;
+  if(stage&&scrollToPdfLocation(stage,{
+   position:Math.max(1,Math.min(book.position||1,pages)),
+   scrollOffset:book.scrollOffset||0
+  })){
+   restoredScrollRef.current=true;
+  }
+ },[book.format,book.position,book.scrollOffset,pages,pdfReady,pdfRestoreReady,readerLayout]);
+
+ useLayoutEffect(()=>{
+  const location=pendingChromePositionRef.current;
+  if(!location||book.format!=='PDF'||readerLayout!=='scroll')return;
+  pendingChromePositionRef.current=null;
+  if(pdfStageRef.current)scrollToPdfLocation(pdfStageRef.current,location);
+ },[book.format,controls,readerLayout]);
+
+ useLayoutEffect(()=>{
+  const location=pendingZoomPositionRef.current;
+  if(!location||book.format!=='PDF'||readerLayout!=='scroll')return;
+  const frame=requestAnimationFrame(()=>{
+   if(pdfStageRef.current)scrollToPdfLocation(pdfStageRef.current,location);
+   pendingZoomPositionRef.current=null;
+  });
+  return()=>cancelAnimationFrame(frame);
+ },[book.format,readerLayout,zoom]);
+
+ function toggleReaderControls(){
+  if(book.format==='PDF'&&readerLayout==='scroll'&&pdfStageRef.current){
+   pendingChromePositionRef.current=readPdfLocation(pdfStageRef.current);
+  }
+  if(controls)setShowSettings(false);
+  setControls(value=>!value);
+ }
+
+ function setReadingScale(value:number){
+  if(book.format==='PDF'){
+   if(readerLayout==='scroll'&&pdfStageRef.current){
+    pendingZoomPositionRef.current=readPdfLocation(pdfStageRef.current);
+   }
+   setZoom(Math.max(50,Math.min(300,Math.round(value/10)*10)));
+  }else{
+   setFontSize(Math.max(12,Math.min(32,value)));
+  }
+ }
+
+ function handleReaderTap(){
+  if(window.getSelection()?.toString().trim())return;
+  const now=Date.now();
+  if(now-lastTapRef.current<=350){
+   lastTapRef.current=0;
+   if(book.format==='PDF')setReadingScale(zoom>100?100:200);
+   else setFontSize(current=>current===18?24:18);
+   setControls(true);
+   setShowSettings(false);
+   return;
+  }
+  lastTapRef.current=now;
+  toggleReaderControls();
+ }
+ readingTapHandlerRef.current=handleReaderTap;
+
+ function goToPage(value:string){
+  if(!/^\d+$/.test(value))return;
+  const target=Math.min(Math.max(1,Number(value)),pages||Number.MAX_SAFE_INTEGER);
+  setPage(target);
+  setPageInput(String(target));
+  if(book.format==='PDF'&&readerLayout==='scroll'){
+   const stage=pdfStageRef.current;
+   if(stage)scrollToPdfLocation(stage,{position:target,scrollOffset:0});
+  }
+ }
+
+ async function setLayout(layout:'scroll'|'pages'){
+  setReaderLayout(layout);
+  await db.setSetting('readerLayout',layout);
+ }
+
+ async function closeReader(){
+  const location=pdfStageRef.current?readPdfLocation(pdfStageRef.current):null;
+  if(!await saveProgress(location||{}))return;
+  onClose();
+ }
+
+ async function saveHighlight(color:HighlightColor,withComment:boolean){
+  if(!pendingSelection)return;
+  const note:Note={
+   id:crypto.randomUUID(),
+   bookId:book.id,
+   kind:'highlight',
+   label:pendingSelection.label,
+   text:withComment?noteText.trim():'',
+   position:pendingSelection.position,
+   color,
+   scope:'page',
+   startOffset:pendingSelection.startOffset,
+   endOffset:pendingSelection.endOffset,
+   epubCfi:pendingSelection.epubCfi||null,
+   createdAt:Date.now()
+  };
+  try{
+   await db.putNote(note);
+   setNotes(current=>[...current,note]);
+   setPendingSelection(null);
+   setNoteText('');
+   setShowNote(false);
+   setSaveError('');
+   selectedTextRef.current?.removeAllRanges();
+   selectedTextRef.current=null;
+  }catch{
+   setSaveError('The highlight could not be saved. Check available browser storage.');
+  }
+ }
+
+ async function addNote(){
+  if(noteKind==='highlight'){
+   await saveHighlight(selectedColor,true);
+   return;
+  }
+  if(noteKind==='note'&&!noteText.trim())return;
+  const n:Note={
+   id:crypto.randomUUID(),
+   bookId:book.id,
+   kind:noteKind,
+   label:noteKind==='bookmark'?`Page ${page}`:`Page ${page} note`,
+   text:noteText,
+   position:page,
+   scope:'page',
+   epubCfi:progressRef.current.epubCfi,
+   createdAt:Date.now()
+  };
+  try{
+   await db.putNote(n);
+   setNotes(current=>[...current,n]);
+   setNoteText('');
+   setShowNote(false);
+   setSaveError('');
+  }catch{
+   setSaveError('The note could not be saved. Check available browser storage.');
+  }
+ }
+
+ return <div className={`reader-shell reader-${readerTheme} ${controls?'':'reader-controls-hidden'}`}>
+  <header className="reader-top">
+   <button className="reader-back" onClick={()=>void closeReader()}><ArrowLeft/><span>Library</span></button>
+   <div className="reader-title"><strong>{book.title}</strong><small>{book.author||book.format}</small></div>
+   <div className="reader-actions">
+    <button className="icon-button" aria-label="Bookmark this page" onClick={()=>{setNoteKind('bookmark');setNoteText('');setShowNote(true)}} title="Bookmark"><Bookmark/></button>
+    <button className="icon-button" aria-label="Add a note to this page" onClick={()=>{setNoteKind('note');setNoteText('');setShowNote(true)}} title="Add page note"><StickyNote/></button>
+    <button className="icon-button" onClick={()=>setShowSettings(!showSettings)} title="Reading settings"><Settings/></button>
+   </div>
+  </header>
+  {showSettings&&<div className="reader-settings">
+   <div className="reader-setting-head"><strong>Reading settings</strong><button className="icon-button" onClick={()=>setShowSettings(false)}>×</button></div>
+   <div className="theme-options">{(['light','dark','warm-dark','sepia','night'] as const).map(v=><button key={v} className={`theme-choice ${v} ${readerTheme===v?'selected':''}`} onClick={()=>{setReaderTheme(v);setReaderThemeLinked(false);void db.setSetting('readerTheme',v);void db.setSetting('readerThemeLinked',false)}} title={v==='warm-dark'?'Warm dark':v}>{readerTheme===v&&<Check size={14}/>}</button>)}</div>
+   <div className="layout-controls" aria-label="Reading layout">
+    <button className={readerLayout==='scroll'?'selected':''} onClick={()=>setLayout('scroll')}>Scroll</button>
+    <button className={readerLayout==='pages'?'selected':''} onClick={()=>setLayout('pages')}>Page</button>
+   </div>
+   <div className="zoom-settings">
+    <div className="zoom-settings-head"><strong>{book.format==='PDF'?'Page zoom':'Text size'}</strong><span>{book.format==='PDF'?`${zoom}%`:`${fontSize}px`}</span></div>
+    <div className="zoom-settings-control">
+     <button type="button" aria-label={book.format==='PDF'?'Zoom out':'Decrease text size'} onClick={()=>setReadingScale(book.format==='PDF'?zoom-10:fontSize-1)}><Minus/></button>
+     <input aria-label={book.format==='PDF'?'Page zoom':'EPUB text size'} type="range" min={book.format==='PDF'?50:12} max={book.format==='PDF'?300:32} step={book.format==='PDF'?10:1} value={book.format==='PDF'?zoom:fontSize} onChange={event=>setReadingScale(Number(event.target.value))}/>
+     <button type="button" aria-label={book.format==='PDF'?'Zoom in':'Increase text size'} onClick={()=>setReadingScale(book.format==='PDF'?zoom+10:fontSize+1)}><Plus/></button>
+    </div>
+    <button type="button" className="zoom-reset" onClick={()=>setReadingScale(book.format==='PDF'?100:18)}>Reset</button>
+    <small className="zoom-hint">Double-tap the page to zoom.</small>
+   </div>
+  </div>}
+  {pendingSelection&&<div className="selection-toolbar" aria-label="Highlight selected passage">
+   <span>Highlight</span>
+   <div className="highlight-swatches">{highlightPalette.map(color=><button type="button" key={color.id} aria-label={`Highlight ${color.label}`} title={color.label} style={{'--highlight-color':color.color} as CSSProperties&{'--highlight-color':string}} onClick={()=>void saveHighlight(color.id,false)}/>)}</div>
+   <button type="button" className="selection-comment" onClick={()=>{setSelectedColor('yellow');setNoteKind('highlight');setNoteText('');setShowNote(true)}}><MessageSquare size={14}/> Add note</button>
+   <button type="button" className="selection-dismiss" aria-label="Dismiss selection" onClick={()=>{setPendingSelection(null);selectedTextRef.current?.removeAllRanges();selectedTextRef.current=null}}><X size={15}/></button>
+  </div>}
+  {saveError&&<div className="reader-save-warning" role="status">{saveError}</div>}
+  {error?<div className="reader-error">{error}</div>:book.format==='PDF'?<div className={`pdf-stage ${readerLayout==='scroll'?'scroll-mode':''}`} ref={pdfStageRef} onMouseUp={capturePdfSelection} onTouchEnd={capturePdfSelection} onClick={handleReaderTap}>
+   {bookFile?<Document file={bookFile} onLoadSuccess={({numPages})=>{loadedPdfPagesRef.current.clear();setPdfRestoreReady(false);setPdfReady(true);setPages(numPages);setPage(current=>Math.min(Math.max(1,current),numPages))}} onLoadError={()=>setError('Unable to read this PDF. It may be corrupted or password protected.')} loading={<div className="reader-loading">Opening your book…</div>}>
+    {readerLayout==='scroll'&&pages>0?Array.from({length:pages},(_,i)=>{
+     const pageNumber=i+1;
+     return <div className="pdf-page-wrap" data-page={pageNumber} key={pageNumber}><Page pageNumber={pageNumber} width={Math.min(window.innerWidth*.78,760)*zoom/100} renderTextLayer renderAnnotationLayer onLoadSuccess={()=>markPdfPageLoaded(pageNumber)} onRenderTextLayerSuccess={applyPdfHighlights}/></div>;
+    }):<div className="pdf-page-wrap" data-page={page}><Page pageNumber={Math.min(Math.max(1,page),pages||1)} width={Math.min(window.innerWidth*.78,760)*zoom/100} renderTextLayer renderAnnotationLayer onRenderTextLayerSuccess={applyPdfHighlights}/></div>}
+   </Document>:<div className="reader-loading">Opening your book…</div>}
+  </div>:<div className="epub-stage" id="epub-view" ref={epubRef} onClick={handleReaderTap}>{!bookFile&&<div className="reader-loading">Opening your book…</div>}</div>}
+  {controls&&<footer className="reader-bottom">
+   {book.format==='PDF'?<>
+    {readerLayout==='pages'&&<button className="icon-button" disabled={page<=1} onClick={()=>setPage(p=>Math.max(1,p-1))}><ChevronLeft/></button>}
+    <span>Page <input aria-label="Page number" type="number" min="1" max={pages||undefined} value={pageInput} onChange={e=>setPageInput(e.target.value)} onBlur={()=>goToPage(pageInput)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();goToPage(pageInput);e.currentTarget.blur()}}}/> of {pages||'—'}</span>
+    {readerLayout==='pages'&&<button className="icon-button" disabled={!!pages&&page>=pages} onClick={()=>setPage(p=>p+1)}><ChevronRight/></button>}
+   </>:<>
+    {readerLayout==='pages'&&<button className="icon-button" onClick={()=>renditionRef.current?.prev()}><ChevronLeft/></button>}
+    <span>Reading · {Math.round(epubProgress)}%</span>
+    {readerLayout==='pages'&&<button className="icon-button" onClick={()=>renditionRef.current?.next()}><ChevronRight/></button>}
+   </>}
+  </footer>}
+  {showNote&&<div className="modal-backdrop" onClick={()=>setShowNote(false)}><div className="note-modal" onClick={e=>e.stopPropagation()}>
+   <div className="modal-title"><strong>{noteKind==='bookmark'?'Save bookmark':noteKind==='highlight'?'Comment on highlight':'Add a page note'}</strong><button className="icon-button" aria-label="Close note dialog" onClick={()=>setShowNote(false)}>×</button></div>
+   <p className="muted">{book.title} · Page/location {pendingSelection?.position||page}</p>
+   {noteKind==='highlight'&&pendingSelection&&<blockquote className="selected-quote">{pendingSelection.label}</blockquote>}
+   <textarea placeholder={noteKind==='bookmark'?'Add a thought (optional for bookmarks)…':noteKind==='highlight'?'Add a note about this passage…':'Write a note about this page…'} value={noteText} onChange={e=>setNoteText(e.target.value)}/>
+   <button className="primary" onClick={()=>void addNote()}><Check size={16}/> Save {noteKind==='bookmark'?'bookmark':noteKind==='highlight'?'highlight and note':'note'}</button>
+  </div></div>}
+ </div>;
+}

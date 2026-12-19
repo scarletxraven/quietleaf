@@ -1,0 +1,79 @@
+@media(max-width:900px) {
+ * {scrollbar-width:none;-ms-overflow-style:none}
+ *::-webkit-scrollbar {display:none}
+ .sidebar {display:none}
+ .main {margin-left:0;padding-bottom:calc(88px + env(safe-area-inset-bottom,0px))}
+ .mobile-nav {
+  position:fixed;
+  z-index:8;
+  right:12px;
+  bottom:calc(8px + env(safe-area-inset-bottom,0px));
+  left:12px;
+  display:flex;
+  height:64px;
+  padding:5px 7px;
+  border:1px solid var(--line);
+  border-radius:20px;
+  background:var(--surface);
+  background:color-mix(in srgb,var(--surface) 92%,transparent);
+  -webkit-backdrop-filter:blur(20px) saturate(160%);
+  backdrop-filter:blur(20px) saturate(160%);
+  box-shadow:0 8px 28px #0002;
+ }
+ .mobile-nav .nav-button {
+  display:flex;
+  flex:1;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:3px;
+  min-width:0;
+  min-height:50px;
+  margin:0;
+  padding:4px 2px;
+  border-radius:15px;
+  font-size:10px;
+  text-align:center;
+ }
+ .mobile-nav .nav-button svg {width:19px;height:19px}
+ .mobile-nav .nav-button span {white-space:nowrap}
+}
+
+@media(min-width:761px) and (max-width:900px) {
+ .topbar {padding-right:4%;padding-left:4%}
+ .page {max-width:840px;padding:42px 4% 56px}
+ .page-heading {margin-bottom:34px}
+ .stats-grid {grid-template-columns:repeat(2,minmax(0,1fr))}
+ .activity-panels {grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+ .searchbox input {width:120px}
+}
+
+@media(max-width:760px) {
+ .app-shell {min-height:100dvh}
+ .topbar {
+  height:calc(58px + env(safe-area-inset-top,0px));
+  padding-top:env(safe-area-inset-top,0px);
+ }
+ .page {padding-bottom:calc(55px + env(safe-area-inset-bottom,0px))}
+ .searchbox input,
+ .toolbar-controls select,
+ .collection-create input {font-size:16px}
+ .library-filter,
+ .new-collection-button {min-height:40px}
+ .library-filter-list {
+  -webkit-overflow-scrolling:touch;
+ }
+ .book-card-actions .icon-button {width:38px;height:38px}
+ .reader-shell {height:100vh;height:100dvh}
+ .reader-shell>.reader-top {top:calc(6px + env(safe-area-inset-top,0px))}
+ .reader-shell>.reader-bottom {bottom:calc(6px + env(safe-area-inset-bottom,0px))}
+ .reader-shell>.pdf-stage {padding-top:calc(72px + env(safe-area-inset-top,0px));padding-bottom:calc(98px + env(safe-area-inset-bottom,0px))}
+ .reader-shell>.epub-stage {padding-top:calc(65px + env(safe-area-inset-top,0px));padding-bottom:calc(61px + env(safe-area-inset-bottom,0px))}
+ .reader-shell.reader-controls-hidden>.pdf-stage {padding-bottom:calc(45px + env(safe-area-inset-bottom,0px))}
+}
+
+@media(prefers-reduced-motion:reduce) {
+ .mobile-nav *,
+ .reader-shell>.reader-top,
+ .reader-shell>.reader-bottom {transition:none!important}
+}
