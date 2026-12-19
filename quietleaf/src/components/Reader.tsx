@@ -103,6 +103,10 @@ function scrollToPdfLocation(stage:HTMLElement,location:PdfLocation){
  return true;
 }
 
+function touchDistance(touches:TouchList){
+ return Math.hypot(touches[0].clientX-touches[1].clientX,touches[0].clientY-touches[1].clientY);
+}
+
 export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>void;transition?:'push'}){
  const {readerTheme,setReaderTheme,setReaderThemeLinked}=useStore();
  const [page,setPage]=useState(book.position||1);
@@ -115,6 +119,9 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const [epubRenditionReady,setEpubRenditionReady]=useState(false);
  const [visiblePdfPages,setVisiblePdfPages]=useState(()=>new Set([Math.max(1,book.position||1)]));
  const [pdfPageRatios,setPdfPageRatios]=useState<Record<number,number>>({});
+ const [pdfPageDimensions,setPdfPageDimensions]=useState<Record<number,{width:number;height:number}>>({});
+ const [pdfPagesWithoutText,setPdfPagesWithoutText]=useState(()=>new Set<number>());
+ const [pdfAvailableWidth,setPdfAvailableWidth]=useState(()=>window.innerWidth);
  const [controls,setControls]=useState(true);
  const [showSettings,setShowSettings]=useState(false);
  const [fontSize,setFontSize]=useState(18);
@@ -147,7 +154,12 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const restoredScrollRef=useRef(false);
  const pendingChromePositionRef=useRef<PdfLocation|null>(null);
  const pendingZoomPositionRef=useRef<PdfLocation|null>(null);
+ const pinchStartRef=useRef<{distance:number;zoom:number}|null>(null);
+ const pinchZoomRef=useRef<number|null>(null);
+ const lastPinchEndRef=useRef(0);
  const lastTapRef=useRef(0);
+ const zoomRef=useRef(zoom);
+ zoomRef.current=zoom;
  const appliedEpubAnnotationsRef=useRef(new Set<string>());
  const readingTapHandlerRef=useRef<()=>void>(()=>{});
  const furthestTrackedPageRef=useRef(book.position||1);
@@ -217,10 +229,25 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   window.setTimeout(capturePdfSelection,0);
  }
 
- function updatePdfPageRatio(pageNumber:number,originalWidth:number,originalHeight:number){
-  if(originalWidth<=0||originalHeight<=0)return;
-  const ratio=originalWidth/originalHeight;
+ function updatePdfPageDimensions(pageNumber:number,pageWidth:number,pageHeight:number,rotation=0){
+  if(pageWidth<=0||pageHeight<=0)return;
+  const normalizedRotation=((rotation%360)+360)%360;
+  const width=normalizedRotation%180===90?pageHeight:pageWidth;
+  const height=normalizedRotation%180===90?pageWidth:pageHeight;
+  const ratio=width/height;
+  const dimensions={width:Math.max(1,Math.floor(width)),height:Math.max(1,Math.floor(height))};
   setPdfPageRatios(current=>current[pageNumber]===ratio?current:{...current,[pageNumber]:ratio});
+  setPdfPageDimensions(current=>current[pageNumber]?.width===dimensions.width&&current[pageNumber]?.height===dimensions.height?current:{...current,[pageNumber]:dimensions});
+ }
+
+ function updatePdfPageText(pageNumber:number,hasText:boolean){
+  setPdfPagesWithoutText(current=>{
+   if(hasText?!current.has(pageNumber):current.has(pageNumber))return current;
+   const next=new Set(current);
+   if(hasText)next.delete(pageNumber);
+   else next.add(pageNumber);
+   return next;
+  });
  }
 
  function markPdfPageLoaded(pageNumber:number){
@@ -244,7 +271,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     });
     return next.size===current.size&&[...next].every(pageNumber=>current.has(pageNumber))?current:next;
    });
-  },{root:stage,rootMargin:`${Math.max(stage.clientHeight,600)}px 0px`});
+  },{root:stage,rootMargin:'600px 0px'});
   stage.querySelectorAll<HTMLElement>('.pdf-page-wrap').forEach(page=>observer.observe(page));
   return()=>observer.disconnect();
  },[book.format,readerLayout,pages,pdfReady,zoom]);
@@ -276,6 +303,74 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  },[book.id]);
 
  useEffect(()=>{db.setting<'scroll'|'pages'>('readerLayout','scroll').then(setReaderLayout)},[]);
+
+ useLayoutEffect(()=>{
+  if(book.format!=='PDF')return;
+  const stage=pdfStageRef.current;
+  if(!stage)return;
+  const measure=()=>{
+   const style=window.getComputedStyle(stage);
+   const padding=parseFloat(style.paddingLeft)+parseFloat(style.paddingRight);
+   const width=Math.max(1,Math.floor(stage.clientWidth-padding));
+   setPdfAvailableWidth(current=>current===width?current:width);
+  };
+  measure();
+  const observer=new ResizeObserver(measure);
+  observer.observe(stage);
+  return()=>observer.disconnect();
+ },[book.format]);
+
+ useEffect(()=>{
+  const stage=pdfStageRef.current;
+  if(book.format!=='PDF'||!stage)return;
+  const onTouchStart=(event:TouchEvent)=>{
+   if(event.touches.length!==2){
+    if(event.touches.length>2){pinchStartRef.current=null;pinchZoomRef.current=null}
+    return;
+   }
+   if(window.getSelection()?.toString().trim())return;
+   const distance=touchDistance(event.touches);
+   if(distance<=0)return;
+   pinchStartRef.current={distance,zoom:zoomRef.current};
+   pinchZoomRef.current=null;
+   lastTapRef.current=0;
+  };
+  const onTouchMove=(event:TouchEvent)=>{
+   const start=pinchStartRef.current;
+   if(event.touches.length!==2||!start||window.getSelection()?.toString().trim())return;
+   if(event.cancelable)event.preventDefault();
+   const distance=touchDistance(event.touches);
+   if(distance<=0)return;
+   pinchZoomRef.current=Math.max(50,Math.min(300,Math.round(start.zoom*distance/start.distance/10)*10));
+  };
+  const finishPinch=()=>{
+   const nextZoom=pinchZoomRef.current;
+   pinchStartRef.current=null;
+   pinchZoomRef.current=null;
+   if(nextZoom===null)return;
+   lastPinchEndRef.current=Date.now();
+   if(nextZoom===zoomRef.current)return;
+   if(readerLayout==='scroll')pendingZoomPositionRef.current=readPdfLocation(stage);
+   setZoom(nextZoom);
+   setControls(true);
+  };
+  const onTouchEnd=(event:TouchEvent)=>{
+   if(event.touches.length<2)finishPinch();
+  };
+  const onTouchCancel=()=>finishPinch();
+  stage.addEventListener('touchstart',onTouchStart,{passive:true});
+  stage.addEventListener('touchmove',onTouchMove,{passive:false});
+  stage.addEventListener('touchend',onTouchEnd,{passive:true});
+  stage.addEventListener('touchcancel',onTouchCancel,{passive:true});
+  return()=>{
+   stage.removeEventListener('touchstart',onTouchStart);
+   stage.removeEventListener('touchmove',onTouchMove);
+   stage.removeEventListener('touchend',onTouchEnd);
+   stage.removeEventListener('touchcancel',onTouchCancel);
+   pinchStartRef.current=null;
+   pinchZoomRef.current=null;
+  };
+ },[book.format,readerLayout]);
 
  useEffect(()=>{
   const startedAt=Date.now();
@@ -608,6 +703,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
 
  function handleReaderTap(){
   if(window.getSelection()?.toString().trim())return;
+  if(Date.now()-lastPinchEndRef.current<500)return;
   const now=Date.now();
   if(now-lastTapRef.current<=350){
    lastTapRef.current=0;
@@ -702,6 +798,15 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   }
  }
 
+ function renderPdfPage(pageNumber:number,isVisible=true){
+  const width=Math.round(Math.min(pdfAvailableWidth,960)*zoom/100);
+  const ratio=pdfPageRatios[pageNumber]||0.707;
+  const dimensions=pdfPageDimensions[pageNumber]||{width,height:width/ratio};
+  const devicePixelRatio=Math.min(window.devicePixelRatio||1,3);
+  const updateDimensions=({width:pageWidth,height:pageHeight,rotate}:{width:number;height:number;rotate:number})=>updatePdfPageDimensions(pageNumber,pageWidth,pageHeight,rotate);
+  return <div className="pdf-page-wrap" data-page={pageNumber} key={pageNumber} style={dimensions}>{isVisible&&<Page pageNumber={pageNumber} width={width} devicePixelRatio={devicePixelRatio} renderTextLayer renderAnnotationLayer onLoadSuccess={page=>{markPdfPageLoaded(pageNumber);updateDimensions(page)}} onRenderSuccess={updateDimensions} onGetTextSuccess={({items})=>updatePdfPageText(pageNumber,items.some(item=>'str'in item&&item.str.trim().length>0))} onRenderTextLayerSuccess={applyPdfHighlights}/>}</div>;
+ }
+
  return <div className={`reader-shell reader-${readerTheme} ${controls?'':'reader-controls-hidden'} ${transition==='push'?'screen-enter-push':''}`}>
   <header className="reader-top">
    <button className="reader-back" aria-label="Back to library" onClick={()=>void closeReader()}><ChevronLeft/><span>Library</span></button>
@@ -727,7 +832,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      <button type="button" aria-label={book.format==='PDF'?'Zoom in':'Increase text size'} onClick={()=>setReadingScale(book.format==='PDF'?zoom+10:fontSize+1)}><Plus/></button>
     </div>
     <button type="button" className="zoom-reset" onClick={()=>setReadingScale(book.format==='PDF'?100:18)}>Reset</button>
-    <small className="zoom-hint">Double-tap the page to zoom.</small>
+    <small className="zoom-hint">{book.format==='PDF'?'Pinch or double-tap the page to zoom.':'Double-tap the page to adjust text size.'}</small>
    </div>
   </div>}
   {pendingSelection&&<div className="selection-toolbar" aria-label="Highlight selected passage">
@@ -738,14 +843,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   </div>}
   {saveError&&<div className="reader-save-warning" role="status">{saveError}</div>}
   {error?<div className="reader-error">{error}</div>:book.format==='PDF'?<div className={`pdf-stage ${readerLayout==='scroll'?'scroll-mode':''}`} ref={pdfStageRef} onMouseUp={capturePdfSelection} onTouchEnd={capturePdfSelectionAfterTouch} onClick={handleReaderTap}>
-   {bookFile?<Document file={bookFile} onLoadSuccess={({numPages})=>{setPdfRestoreReady(false);setPdfReady(true);setPages(numPages);setPage(current=>Math.min(Math.max(1,current),numPages));setVisiblePdfPages(new Set([Math.min(Math.max(1,book.position||1),numPages)]))}} onLoadError={()=>setError('Unable to read this PDF. It may be corrupted or password protected.')} loading={<div className="reader-loading">Opening your book…</div>}>
-    {readerLayout==='scroll'&&pages>0?Array.from({length:pages},(_,i)=>{
-     const pageNumber=i+1;
-     const width=Math.min(window.innerWidth*.78,760)*zoom/100;
-     const ratio=pdfPageRatios[pageNumber]||0.707;
-     return <div className="pdf-page-wrap" data-page={pageNumber} key={pageNumber} style={{height:width/ratio}}>{visiblePdfPages.has(pageNumber)&&<Page pageNumber={pageNumber} width={width} devicePixelRatio={Math.min(window.devicePixelRatio||1,2)} renderTextLayer renderAnnotationLayer onLoadSuccess={({originalWidth,originalHeight})=>{markPdfPageLoaded(pageNumber);updatePdfPageRatio(pageNumber,originalWidth,originalHeight)}} onRenderTextLayerSuccess={applyPdfHighlights}/>}</div>;
-    }):<div className="pdf-page-wrap" data-page={page}><Page pageNumber={Math.min(Math.max(1,page),pages||1)} width={Math.min(window.innerWidth*.78,760)*zoom/100} devicePixelRatio={Math.min(window.devicePixelRatio||1,2)} renderTextLayer renderAnnotationLayer onRenderTextLayerSuccess={applyPdfHighlights}/></div>}
+   {bookFile?<Document file={bookFile} onLoadSuccess={({numPages})=>{setPdfRestoreReady(false);setPdfReady(true);setPages(numPages);setPdfPagesWithoutText(new Set());setPdfPageRatios({});setPdfPageDimensions({});setPage(current=>Math.min(Math.max(1,current),numPages));setVisiblePdfPages(new Set([Math.min(Math.max(1,book.position||1),numPages)]))}} onLoadError={()=>setError('Unable to read this PDF. It may be corrupted or password protected.')} loading={<div className="reader-loading">Opening your book…</div>}>
+    {readerLayout==='scroll'&&pages>0?Array.from({length:pages},(_,i)=>renderPdfPage(i+1,visiblePdfPages.has(i+1))):renderPdfPage(Math.min(Math.max(1,page),pages||1))}
    </Document>:<div className="reader-loading">Opening your book…</div>}
+   {pdfPagesWithoutText.has(page)&&<div className="pdf-text-unavailable" role="status">No selectable text on this page. Offline OCR for image-only pages is not currently supported.</div>}
   </div>:<div className="epub-stage" id="epub-view" ref={epubRef} onClick={handleReaderTap}>{!bookFile&&<div className="reader-loading">Opening your book…</div>}</div>}
   {controls&&<footer className="reader-bottom">
    {book.format==='PDF'?<>

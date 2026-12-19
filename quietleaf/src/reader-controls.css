@@ -98,6 +98,44 @@
  user-select:text;
 }
 
+.reader-shell>.pdf-stage .react-pdf__Page {
+ width:100%;
+ height:100%;
+ max-width:none;
+}
+
+.reader-shell>.pdf-stage .react-pdf__Page canvas {
+ width:100%!important;
+ height:100%!important;
+ max-width:none!important;
+}
+
+.reader-shell>.pdf-stage:not(.scroll-mode)>.pdf-page-wrap {
+ flex:0 0 auto;
+ margin:0 auto;
+}
+
+.reader-shell>.pdf-stage .pdf-text-unavailable {
+ position:absolute;
+ z-index:4;
+ left:50%;
+ bottom:67px;
+ width:max-content;
+ max-width:calc(100% - 24px);
+ padding:8px 11px;
+ border:1px solid #8884;
+ border-radius:8px;
+ background:rgba(255,255,255,.94);
+ color:#28342d;
+ box-shadow:0 4px 16px #0002;
+ transform:translateX(-50%);
+ text-align:center;
+ font-size:11px;
+ pointer-events:none;
+}
+
+.reader-shell.reader-controls-hidden>.pdf-stage .pdf-text-unavailable {bottom:8px}
+
 .reader-shell>.pdf-stage {padding:95px 10px 118px}
 
 .reader-shell>.epub-stage {
