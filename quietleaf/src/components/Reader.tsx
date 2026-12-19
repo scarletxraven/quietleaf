@@ -1,4 +1,4 @@
-import {useCallback,useEffect,useLayoutEffect,useRef,useState,type CSSProperties} from 'react';
+import {useCallback,useEffect,useLayoutEffect,useRef,useState,type CSSProperties,type MouseEvent as ReactMouseEvent} from 'react';
 import {Bookmark,ChevronLeft,ChevronRight,Minus,Plus,Settings,Check,StickyNote,MessageSquare,X} from 'lucide-react';
 import {Document,Page,pdfjs} from 'react-pdf';
 import 'react-pdf/dist/Page/AnnotationLayer.css';
@@ -13,6 +13,11 @@ import {highlightColor,highlightPalette,type HighlightColor} from '../lib/annota
 pdfjs.GlobalWorkerOptions.workerSrc=new URL('pdfjs-dist/build/pdf.worker.min.mjs',import.meta.url).toString();
 
 type PdfLocation=Pick<ReadingProgress,'position'|'scrollOffset'>;
+type PdfZoomAnchor=PdfLocation&{
+ xOffset:number;
+ viewportX:number;
+ viewportY:number;
+};
 type PendingSelection={
  label:string;
  position:number;
@@ -103,6 +108,38 @@ function scrollToPdfLocation(stage:HTMLElement,location:PdfLocation){
  return true;
 }
 
+function readPdfZoomAnchor(stage:HTMLElement,clientX:number,clientY:number):PdfZoomAnchor|null{
+ const stageRect=stage.getBoundingClientRect();
+ const pages=Array.from(stage.querySelectorAll<HTMLElement>('[data-page]'));
+ const current=pages.find(page=>{
+  const rect=page.querySelector<HTMLElement>('.react-pdf__Page')?.getBoundingClientRect();
+  return rect&&clientX>=rect.left&&clientX<=rect.right&&clientY>=rect.top&&clientY<=rect.bottom;
+ })||pages.find(page=>{
+  const rect=page.querySelector<HTMLElement>('.react-pdf__Page')?.getBoundingClientRect();
+  return rect&&rect.bottom>clientY;
+ })||pages.at(-1);
+ const rect=current?.querySelector<HTMLElement>('.react-pdf__Page')?.getBoundingClientRect();
+ if(!current||!rect||rect.width<=0||rect.height<=0)return null;
+ return {
+  position:Number(current.dataset.page),
+  xOffset:Math.max(0,Math.min(1,(clientX-rect.left)/rect.width)),
+  scrollOffset:Math.max(0,Math.min(1,(clientY-rect.top)/rect.height)),
+  viewportX:clientX-stageRect.left,
+  viewportY:clientY-stageRect.top
+ };
+}
+
+function scrollToPdfZoomAnchor(stage:HTMLElement,anchor:PdfZoomAnchor){
+ const page=stage.querySelector<HTMLElement>(`[data-page="${anchor.position}"]`);
+ const paper=page?.querySelector<HTMLElement>('.react-pdf__Page');
+ const rect=paper?.getBoundingClientRect();
+ if(!rect||rect.width<=0||rect.height<=0)return false;
+ const stageRect=stage.getBoundingClientRect();
+ stage.scrollLeft=Math.max(0,rect.left-stageRect.left+stage.scrollLeft+anchor.xOffset*rect.width-anchor.viewportX);
+ stage.scrollTop=Math.max(0,rect.top-stageRect.top+stage.scrollTop+anchor.scrollOffset*rect.height-anchor.viewportY);
+ return true;
+}
+
 function touchDistance(touches:TouchList){
  return Math.hypot(touches[0].clientX-touches[1].clientX,touches[0].clientY-touches[1].clientY);
 }
@@ -153,9 +190,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  });
  const restoredScrollRef=useRef(false);
  const pendingChromePositionRef=useRef<PdfLocation|null>(null);
- const pendingZoomPositionRef=useRef<PdfLocation|null>(null);
+ const pendingZoomAnchorRef=useRef<PdfZoomAnchor|null>(null);
  const pinchStartRef=useRef<{distance:number;zoom:number}|null>(null);
  const pinchZoomRef=useRef<number|null>(null);
+ const pinchAnchorRef=useRef<PdfZoomAnchor|null>(null);
  const lastPinchEndRef=useRef(0);
  const lastTapRef=useRef(0);
  const zoomRef=useRef(zoom);
@@ -325,7 +363,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   if(book.format!=='PDF'||!stage)return;
   const onTouchStart=(event:TouchEvent)=>{
    if(event.touches.length!==2){
-    if(event.touches.length>2){pinchStartRef.current=null;pinchZoomRef.current=null}
+    if(event.touches.length>2){pinchStartRef.current=null;pinchZoomRef.current=null;pinchAnchorRef.current=null}
     return;
    }
    if(window.getSelection()?.toString().trim())return;
@@ -333,6 +371,9 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    if(distance<=0)return;
    pinchStartRef.current={distance,zoom:zoomRef.current};
    pinchZoomRef.current=null;
+   const centerX=(event.touches[0].clientX+event.touches[1].clientX)/2;
+   const centerY=(event.touches[0].clientY+event.touches[1].clientY)/2;
+   pinchAnchorRef.current=readPdfZoomAnchor(stage,centerX,centerY);
    lastTapRef.current=0;
   };
   const onTouchMove=(event:TouchEvent)=>{
@@ -345,12 +386,14 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   };
   const finishPinch=()=>{
    const nextZoom=pinchZoomRef.current;
+   const anchor=pinchAnchorRef.current;
    pinchStartRef.current=null;
    pinchZoomRef.current=null;
+   pinchAnchorRef.current=null;
    if(nextZoom===null)return;
    lastPinchEndRef.current=Date.now();
    if(nextZoom===zoomRef.current)return;
-   if(readerLayout==='scroll')pendingZoomPositionRef.current=readPdfLocation(stage);
+   if(readerLayout==='scroll')pendingZoomAnchorRef.current=anchor;
    setZoom(nextZoom);
    setControls(true);
   };
@@ -369,6 +412,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    stage.removeEventListener('touchcancel',onTouchCancel);
    pinchStartRef.current=null;
    pinchZoomRef.current=null;
+   pinchAnchorRef.current=null;
   };
  },[book.format,readerLayout]);
 
@@ -673,11 +717,11 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  },[book.format,controls,readerLayout]);
 
  useLayoutEffect(()=>{
-  const location=pendingZoomPositionRef.current;
+  const location=pendingZoomAnchorRef.current;
   if(!location||book.format!=='PDF'||readerLayout!=='scroll')return;
   const frame=requestAnimationFrame(()=>{
-   if(pdfStageRef.current)scrollToPdfLocation(pdfStageRef.current,location);
-   pendingZoomPositionRef.current=null;
+   if(pdfStageRef.current)scrollToPdfZoomAnchor(pdfStageRef.current,location);
+   pendingZoomAnchorRef.current=null;
   });
   return()=>cancelAnimationFrame(frame);
  },[book.format,readerLayout,zoom]);
@@ -690,10 +734,13 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   setControls(value=>!value);
  }
 
- function setReadingScale(value:number){
+ function setReadingScale(value:number,anchor?:{clientX:number;clientY:number}){
   if(book.format==='PDF'){
    if(readerLayout==='scroll'&&pdfStageRef.current){
-    pendingZoomPositionRef.current=readPdfLocation(pdfStageRef.current);
+    const stage=pdfStageRef.current;
+    const defaultX=stage.getBoundingClientRect().left+stage.clientWidth/2;
+    const defaultY=readingAnchorY(stage);
+    pendingZoomAnchorRef.current=readPdfZoomAnchor(stage,anchor?.clientX??defaultX,anchor?.clientY??defaultY);
    }
    setZoom(Math.max(50,Math.min(300,Math.round(value/10)*10)));
   }else{
@@ -701,13 +748,13 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   }
  }
 
- function handleReaderTap(){
+ function handleReaderTap(event?:ReactMouseEvent<HTMLDivElement>){
   if(window.getSelection()?.toString().trim())return;
   if(Date.now()-lastPinchEndRef.current<500)return;
   const now=Date.now();
   if(now-lastTapRef.current<=350){
    lastTapRef.current=0;
-   if(book.format==='PDF')setReadingScale(zoom>100?100:200);
+   if(book.format==='PDF')setReadingScale(zoom>100?100:200,event?{clientX:event.clientX,clientY:event.clientY}:undefined);
    else setFontSize(current=>current===18?24:18);
    setControls(true);
    setShowSettings(false);

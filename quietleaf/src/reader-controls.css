@@ -92,6 +92,10 @@
  touch-action:manipulation;
 }
 
+.reader-shell>.pdf-stage {
+ touch-action:pan-x pan-y;
+}
+
 .reader-shell>.pdf-stage .textLayer,
 .reader-shell>.pdf-stage .textLayer span {
  -webkit-user-select:text;
