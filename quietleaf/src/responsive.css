@@ -81,7 +81,7 @@
  .reader-shell {height:100vh;height:100dvh}
  .reader-shell>.reader-top {top:calc(6px + env(safe-area-inset-top,0px))}
  .reader-shell>.reader-bottom {bottom:calc(6px + env(safe-area-inset-bottom,0px))}
- .reader-shell>.pdf-stage {padding-top:calc(72px + env(safe-area-inset-top,0px));padding-bottom:calc(98px + env(safe-area-inset-bottom,0px))}
+ .reader-shell>.pdf-stage {padding-top:0;padding-bottom:calc(98px + env(safe-area-inset-bottom,0px))}
  .reader-shell>.epub-stage {padding-top:calc(65px + env(safe-area-inset-top,0px));padding-bottom:calc(61px + env(safe-area-inset-bottom,0px))}
  .reader-shell.reader-controls-hidden>.pdf-stage {padding-bottom:calc(45px + env(safe-area-inset-bottom,0px))}
 }
