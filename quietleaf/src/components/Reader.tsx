@@ -25,6 +25,7 @@ type PendingSelection={
  endOffset?:number;
  epubCfi?:string;
 };
+type SwipeStart={x:number;y:number;startedAt:number};
 
 type HighlightRegistry={set:(name:string,value:unknown)=>void;delete:(name:string)=>boolean};
 type HighlightConstructor=new(...ranges:Range[])=>unknown;
@@ -144,6 +145,13 @@ function touchDistance(touches:TouchList){
  return Math.hypot(touches[0].clientX-touches[1].clientX,touches[0].clientY-touches[1].clientY);
 }
 
+function swipeDirection(start:SwipeStart,x:number,y:number):'next'|'prev'|null{
+ const dx=x-start.x;
+ const dy=y-start.y;
+ if(Math.abs(dx)<55||Math.abs(dx)<Math.abs(dy)*1.3||Date.now()-start.startedAt>800)return null;
+ return dx<0?'next':'prev';
+}
+
 export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>void;transition?:'push'}){
  const {readerTheme,setReaderTheme,setReaderThemeLinked}=useStore();
  const [page,setPage]=useState(book.position||1);
@@ -199,6 +207,9 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const pinchStartRef=useRef<{distance:number;zoom:number;midpointX:number;midpointY:number;layerLeft:number;layerTop:number}|null>(null);
  const pinchZoomRef=useRef<number|null>(null);
  const pinchAnchorRef=useRef<PdfZoomAnchor|null>(null);
+ const pageSwipeStartRef=useRef<SwipeStart|null>(null);
+ const pointerSwipeStartsRef=useRef(new Map<number,SwipeStart>());
+ const lastPageSwipeAtRef=useRef(0);
  const lastPinchEndRef=useRef(0);
  const lastTapRef=useRef(0);
  const zoomRef=useRef(zoom);
@@ -383,6 +394,12 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   const stage=pdfStageRef.current;
   if(book.format!=='PDF'||!stage)return;
   const onTouchStart=(event:TouchEvent)=>{
+   if(readerLayout==='pages'&&event.touches.length===1){
+    const touch=event.touches[0];
+    pageSwipeStartRef.current={x:touch.clientX,y:touch.clientY,startedAt:Date.now()};
+   }else{
+    pageSwipeStartRef.current=null;
+   }
    if(event.touches.length!==2){
     if(event.touches.length>2){
      pinchStartRef.current=null;
@@ -461,24 +478,68 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    setZoom(nextZoom);
    setControls(true);
   };
+  const turnFromTouch=(start:SwipeStart|null,x:number,y:number)=>{
+   if(!start||Date.now()-lastPageSwipeAtRef.current<400||window.getSelection()?.toString().trim())return;
+   const direction=swipeDirection(start,x,y);
+   if(!direction)return;
+   lastPageSwipeAtRef.current=Date.now();
+   turnPdfPage(direction);
+  };
   const onTouchEnd=(event:TouchEvent)=>{
+   if(readerLayout==='pages'&&event.touches.length===0&&event.changedTouches.length===1){
+    const start=pageSwipeStartRef.current;
+    pageSwipeStartRef.current=null;
+    const touch=event.changedTouches[0];
+    turnFromTouch(start,touch.clientX,touch.clientY);
+   }
    if(event.touches.length<2)finishPinch();
   };
-  const onTouchCancel=()=>finishPinch();
+  const onTouchCancel=()=>{
+   pageSwipeStartRef.current=null;
+   finishPinch();
+  };
+  const onPointerDown=(event:PointerEvent)=>{
+   if(readerLayout!=='pages'||event.pointerType!=='touch')return;
+   const starts=pointerSwipeStartsRef.current;
+   if(starts.size){
+    starts.clear();
+    return;
+   }
+   starts.set(event.pointerId,{x:event.clientX,y:event.clientY,startedAt:Date.now()});
+  };
+  const onPointerUp=(event:PointerEvent)=>{
+   const starts=pointerSwipeStartsRef.current;
+   const start=starts.get(event.pointerId);
+   starts.delete(event.pointerId);
+   if(!start||starts.size||Date.now()-lastPageSwipeAtRef.current<400||window.getSelection()?.toString().trim())return;
+   const direction=swipeDirection(start,event.clientX,event.clientY);
+   if(!direction)return;
+   lastPageSwipeAtRef.current=Date.now();
+   turnPdfPage(direction);
+  };
+  const onPointerCancel=(event:PointerEvent)=>pointerSwipeStartsRef.current.delete(event.pointerId);
   stage.addEventListener('touchstart',onTouchStart,{passive:true});
   stage.addEventListener('touchmove',onTouchMove,{passive:false});
   stage.addEventListener('touchend',onTouchEnd,{passive:true});
   stage.addEventListener('touchcancel',onTouchCancel,{passive:true});
+  stage.addEventListener('pointerdown',onPointerDown,{passive:true});
+  stage.addEventListener('pointerup',onPointerUp,{passive:true});
+  stage.addEventListener('pointercancel',onPointerCancel,{passive:true});
   return()=>{
    stage.removeEventListener('touchstart',onTouchStart);
    stage.removeEventListener('touchmove',onTouchMove);
    stage.removeEventListener('touchend',onTouchEnd);
    stage.removeEventListener('touchcancel',onTouchCancel);
+   stage.removeEventListener('pointerdown',onPointerDown);
+   stage.removeEventListener('pointerup',onPointerUp);
+   stage.removeEventListener('pointercancel',onPointerCancel);
    const layer=pdfZoomLayerRef.current;
    if(layer)layer.style.transform='';
    pinchStartRef.current=null;
    pinchZoomRef.current=null;
    pinchAnchorRef.current=null;
+   pageSwipeStartRef.current=null;
+   pointerSwipeStartsRef.current.clear();
   };
  },[book.format,readerLayout]);
 
@@ -576,14 +637,13 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       if(contentDocument.getSelection()?.toString().trim())return;
       readingTapHandlerRef.current();
      };
-     const turnFromGesture=(start:{x:number;y:number;startedAt:number},x:number,y:number)=>{
+     const turnFromGesture=(start:SwipeStart,x:number,y:number)=>{
       if(Date.now()-lastEpubSwipeAtRef.current<400)return;
-      const dx=x-start.x;
-      const dy=y-start.y;
-      if(Math.abs(dx)<55||Math.abs(dx)<Math.abs(dy)*1.3||Date.now()-start.startedAt>800)return;
       if(contentDocument.getSelection()?.toString().trim()&&!pendingSelectionRef.current)return;
+      const direction=swipeDirection(start,x,y);
+      if(!direction)return;
       lastEpubSwipeAtRef.current=Date.now();
-      turnEpub(dx<0?'next':'prev');
+      turnEpub(direction);
      };
      const onTouchStart=(event:TouchEvent)=>{
       if(readerLayout!=='pages'||event.touches.length!==1){
@@ -925,6 +985,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  }
 
  function handleReaderTap(event?:ReactMouseEvent<HTMLDivElement>){
+  if(book.format==='PDF'&&Date.now()-lastPageSwipeAtRef.current<400)return;
   if(book.format==='EPUB'&&pendingSelectionRef.current){
    clearPendingSelection();
    return;
@@ -954,6 +1015,14 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    const stage=pdfStageRef.current;
    if(stage)scrollToPdfLocation(stage,{position:target,scrollOffset:0});
   }
+ }
+
+ function turnPdfPage(direction:'next'|'prev'){
+  if(book.format!=='PDF'||!pages)return;
+  const delta=direction==='next'?1:-1;
+  const target=Math.min(pages,Math.max(1,page+delta));
+  setPage(target);
+  setPageInput(String(target));
  }
 
  async function setLayout(layout:'scroll'|'pages'){
@@ -1087,9 +1156,9 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   </div>:<div className={`epub-stage ${readerLayout==='pages'?'epub-paginated':'epub-scrolled'} ${epubTurnDirection?`epub-turn-${epubTurnDirection}`:''}`} id="epub-view" ref={epubRef} onClick={handleReaderTap}>{!bookFile&&<div className="reader-loading">Opening your book…</div>}</div>}
   {readerBarsVisible&&<footer className="reader-bottom">
    {book.format==='PDF'?<>
-    {readerLayout==='pages'&&<button className="icon-button" disabled={page<=1} onClick={()=>setPage(p=>Math.max(1,p-1))}><ChevronLeft/></button>}
+    {readerLayout==='pages'&&<button className="icon-button" disabled={page<=1} onClick={()=>turnPdfPage('prev')}><ChevronLeft/></button>}
     <span>Page <input aria-label="Page number" type="number" min="1" max={pages||undefined} value={pageInput} onChange={e=>setPageInput(e.target.value)} onBlur={()=>goToPage(pageInput)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();goToPage(pageInput);e.currentTarget.blur()}}}/> of {pages||'—'}</span>
-    {readerLayout==='pages'&&<button className="icon-button" disabled={!!pages&&page>=pages} onClick={()=>setPage(p=>p+1)}><ChevronRight/></button>}
+    {readerLayout==='pages'&&<button className="icon-button" disabled={!!pages&&page>=pages} onClick={()=>turnPdfPage('next')}><ChevronRight/></button>}
    </>:<>
     {readerLayout==='pages'&&<button className="icon-button" onClick={()=>turnEpub('prev')}><ChevronLeft/></button>}
     <span>Reading · {Math.round(epubProgress)}%</span>
