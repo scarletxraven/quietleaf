@@ -154,6 +154,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const [epubProgress,setEpubProgress]=useState(book.progress);
  const [bookFile,setBookFile]=useState<Blob|null>(null);
  const [epubRenditionReady,setEpubRenditionReady]=useState(false);
+ const [epubTurnDirection,setEpubTurnDirection]=useState<'next'|'prev'|null>(null);
  const [visiblePdfPages,setVisiblePdfPages]=useState(()=>new Set([Math.max(1,book.position||1)]));
  const [pdfPageRatios,setPdfPageRatios]=useState<Record<number,number>>({});
  const [pdfPageDimensions,setPdfPageDimensions]=useState<Record<number,{width:number;height:number}>>({});
@@ -176,7 +177,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const pdfStageRef=useRef<HTMLDivElement>(null);
  const pdfZoomLayerRef=useRef<HTMLDivElement>(null);
  const renditionRef=useRef<any>(null);
+ const epubTurnTimerRef=useRef<number|null>(null);
+ const lastEpubSwipeAtRef=useRef(0);
  const selectedTextRef=useRef<Selection|null>(null);
+ const pendingSelectionRef=useRef<PendingSelection|null>(null);
  const progressRef=useRef<ReadingProgress>({
   bookId:book.id,
   progress:book.progress,
@@ -206,6 +210,12 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const furthestEpubIndexRef=useRef<number|null>(null);
  const furthestEpubProgressRef=useRef(0);
  const furthestEpubPageRef=useRef(book.position||1);
+
+ useEffect(()=>{
+  return()=>{
+   if(epubTurnTimerRef.current!==null)window.clearTimeout(epubTurnTimerRef.current);
+  };
+ },[]);
 
  useEffect(()=>{
   let cancelled=false;
@@ -545,48 +555,72 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     renditionRef.current=rendition;
     setEpubRenditionReady(true);
     const contentDocuments:Document[]=[];
-    const selectionHandlers=new Map<Document,()=>void>();
     const clickHandlers=new Map<Document,()=>void>();
-    const touchSelectionHandlers=new Map<Document,()=>void>();
+    const touchStarts=new Map<Document,{x:number;y:number;startedAt:number}>();
+    const touchStartHandlers=new Map<Document,(event:TouchEvent)=>void>();
+    const touchEndHandlers=new Map<Document,(event:TouchEvent)=>void>();
+    const touchCancelHandlers=new Map<Document,()=>void>();
     const hideControls=()=>{setControls(false);setShowSettings(false)};
     rendition.hooks.content.register((contents:any)=>{
      const contentDocument=contents.document as Document;
      const toggleControls=()=>{
+      if(Date.now()-lastEpubSwipeAtRef.current<400)return;
+      if(pendingSelectionRef.current){
+       clearPendingSelection();
+       return;
+      }
       if(contentDocument.getSelection()?.toString().trim())return;
       readingTapHandlerRef.current();
      };
-     const captureSelection=()=>{
-      const selection=contentDocument.getSelection();
-      if(!selection||selection.isCollapsed||!selection.toString().trim())return;
-      try{
-       const range=selection.getRangeAt(0);
-       const epubCfi=contents.cfiFromRange(range);
-       if(typeof epubCfi!=='string'||!epubCfi)return;
-       selectedTextRef.current=selection;
-       setPendingSelection({
-        label:selection.toString().trim(),
-        position:progressRef.current.position||1,
-        epubCfi
-       });
-       setControls(true);
-       setShowSettings(false);
-      }catch{
-       setSaveError('This text selection could not be prepared for highlighting. Try selecting the passage again.');
+     const onTouchStart=(event:TouchEvent)=>{
+      if(readerLayout!=='pages'||event.touches.length!==1){
+       touchStarts.delete(contentDocument);
+       return;
       }
+      const touch=event.touches[0];
+      touchStarts.set(contentDocument,{x:touch.clientX,y:touch.clientY,startedAt:Date.now()});
      };
+     const onTouchEnd=(event:TouchEvent)=>{
+      const start=touchStarts.get(contentDocument);
+      touchStarts.delete(contentDocument);
+      if(!start||readerLayout!=='pages'||event.changedTouches.length!==1)return;
+      const touch=event.changedTouches[0];
+      const dx=touch.clientX-start.x;
+      const dy=touch.clientY-start.y;
+      if(Math.abs(dx)<55||Math.abs(dx)<Math.abs(dy)*1.3||Date.now()-start.startedAt>800)return;
+      if(contentDocument.getSelection()?.toString().trim()&&!pendingSelectionRef.current)return;
+      lastEpubSwipeAtRef.current=Date.now();
+      turnEpub(dx<0?'next':'prev');
+     };
+     const onTouchCancel=()=>touchStarts.delete(contentDocument);
      contentDocument.addEventListener('wheel',hideControls,{passive:true});
      contentDocument.addEventListener('touchmove',hideControls,{passive:true});
      contentDocument.addEventListener('click',toggleControls);
-     const captureSelectionAfterTouch=()=>window.setTimeout(captureSelection,0);
-     contentDocument.addEventListener('selectionchange',captureSelection);
-     contentDocument.addEventListener('mouseup',captureSelection);
-     contentDocument.addEventListener('pointerup',captureSelection);
-     contentDocument.addEventListener('touchend',captureSelectionAfterTouch);
+     contentDocument.addEventListener('touchstart',onTouchStart,{passive:true});
+     contentDocument.addEventListener('touchend',onTouchEnd,{passive:true});
+     contentDocument.addEventListener('touchcancel',onTouchCancel,{passive:true});
      contentDocuments.push(contentDocument);
-     selectionHandlers.set(contentDocument,captureSelection);
-     touchSelectionHandlers.set(contentDocument,captureSelectionAfterTouch);
      clickHandlers.set(contentDocument,toggleControls);
+     touchStartHandlers.set(contentDocument,onTouchStart);
+     touchEndHandlers.set(contentDocument,onTouchEnd);
+     touchCancelHandlers.set(contentDocument,onTouchCancel);
     });
+    const onSelected=(epubCfi:string,contents:any)=>{
+     if(!active||!epubCfi)return;
+     const contentDocument=contents.document as Document;
+     const selection=contentDocument.getSelection();
+     if(!selection||selection.isCollapsed||!selection.toString().trim())return;
+     selectedTextRef.current=selection;
+     const pending={
+      label:selection.toString().trim(),
+      position:progressRef.current.position||1,
+      epubCfi
+     };
+     pendingSelectionRef.current=pending;
+     setPendingSelection(pending);
+     setControls(true);
+     setShowSettings(false);
+    };
     const onRelocated=(location:any)=>{
      if(!active)return;
      const current=location.start;
@@ -621,22 +655,22 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      });
     };
     rendition.on('relocated',onRelocated);
+    rendition.on('selected',onSelected);
     void rendition.display(progressRef.current.epubCfi||undefined).catch(()=>{
      if(active)setError('This EPUB could not be opened. The file may be damaged or use an unsupported feature.');
     });
     cleanup=()=>{
      rendition.off('relocated',onRelocated);
+     rendition.off('selected',onSelected);
      contentDocuments.forEach(contentDocument=>{
       contentDocument.removeEventListener('wheel',hideControls);
       contentDocument.removeEventListener('touchmove',hideControls);
-      const captureSelection=selectionHandlers.get(contentDocument);
-      if(captureSelection){
-       contentDocument.removeEventListener('selectionchange',captureSelection);
-       contentDocument.removeEventListener('mouseup',captureSelection);
-       contentDocument.removeEventListener('pointerup',captureSelection);
-      }
-      const captureSelectionAfterTouch=touchSelectionHandlers.get(contentDocument);
-      if(captureSelectionAfterTouch)contentDocument.removeEventListener('touchend',captureSelectionAfterTouch);
+      const onTouchStart=touchStartHandlers.get(contentDocument);
+      if(onTouchStart)contentDocument.removeEventListener('touchstart',onTouchStart);
+      const onTouchEnd=touchEndHandlers.get(contentDocument);
+      if(onTouchEnd)contentDocument.removeEventListener('touchend',onTouchEnd);
+      const onTouchCancel=touchCancelHandlers.get(contentDocument);
+      if(onTouchCancel)contentDocument.removeEventListener('touchcancel',onTouchCancel);
       const toggleControls=clickHandlers.get(contentDocument);
       if(toggleControls)contentDocument.removeEventListener('click',toggleControls);
      });
@@ -694,10 +728,14 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      background:`${c.background} !important`,
      'font-size':`${fontSize}px !important`,
      'line-height':'1.65',
-     'font-family':'Georgia, serif'
+     'font-family':'Georgia, serif',
+     'user-select':'text !important',
+     '-webkit-user-select':'text !important'
     },
     'body *':{
-     color:`${c.color} !important`
+     color:`${c.color} !important`,
+     'user-select':'text !important',
+     '-webkit-user-select':'text !important'
     }
    });
   }
@@ -814,6 +852,28 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   setControls(value=>!value);
  }
 
+ function clearPendingSelection(){
+  pendingSelectionRef.current=null;
+  setPendingSelection(null);
+  selectedTextRef.current?.removeAllRanges();
+  selectedTextRef.current=null;
+ }
+
+ function turnEpub(direction:'next'|'prev'){
+  const rendition=renditionRef.current;
+  if(!rendition)return;
+  clearPendingSelection();
+  setEpubTurnDirection(direction);
+  if(epubTurnTimerRef.current!==null)window.clearTimeout(epubTurnTimerRef.current);
+  epubTurnTimerRef.current=window.setTimeout(()=>{
+   setEpubTurnDirection(null);
+   epubTurnTimerRef.current=null;
+  },650);
+  void Promise.resolve(rendition[direction]()).catch(()=>{
+   setError('This EPUB page could not be turned. Please try again.');
+  });
+ }
+
  function setReadingScale(value:number,anchor?:{clientX:number;clientY:number}){
   if(book.format==='PDF'){
    if(readerLayout==='scroll'&&pdfStageRef.current){
@@ -829,6 +889,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  }
 
  function handleReaderTap(event?:ReactMouseEvent<HTMLDivElement>){
+  if(book.format==='EPUB'&&pendingSelectionRef.current){
+   clearPendingSelection();
+   return;
+  }
   if(window.getSelection()?.toString().trim())return;
   if(Date.now()-lastPinchEndRef.current<500)return;
   const now=Date.now();
@@ -891,6 +955,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   try{
    await db.putNote(note);
    setNotes(current=>[...current,note]);
+   pendingSelectionRef.current=null;
    setPendingSelection(null);
    setNoteText('');
    setShowNote(false);
@@ -973,7 +1038,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    <span>Highlight</span>
    <div className="highlight-swatches">{highlightPalette.map(color=><button type="button" key={color.id} aria-label={`Highlight ${color.label}`} title={color.label} style={{'--highlight-color':color.color} as CSSProperties&{'--highlight-color':string}} onClick={()=>void saveHighlight(color.id,false)}/>)}</div>
    <button type="button" className="selection-comment" onClick={()=>{setSelectedColor('yellow');setNoteKind('highlight');setNoteText('');setShowNote(true)}}><MessageSquare size={14}/> Add note</button>
-   <button type="button" className="selection-dismiss" aria-label="Dismiss selection" onClick={()=>{setPendingSelection(null);selectedTextRef.current?.removeAllRanges();selectedTextRef.current=null}}><X size={15}/></button>
+   <button type="button" className="selection-dismiss" aria-label="Dismiss selection" onClick={clearPendingSelection}><X size={15}/></button>
   </div>}
   {saveError&&<div className="reader-save-warning" role="status">{saveError}</div>}
   {error?<div className="reader-error">{error}</div>:book.format==='PDF'?<div className={`pdf-stage ${readerLayout==='scroll'?'scroll-mode':''}`} ref={pdfStageRef} onMouseUp={capturePdfSelection} onTouchEnd={capturePdfSelectionAfterTouch} onClick={handleReaderTap}>
@@ -983,16 +1048,16 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     </div>
    </Document>:<div className="reader-loading">Opening your book…</div>}
    {pdfPagesWithoutText.has(page)&&<div className="pdf-text-unavailable" role="status">No selectable text on this page. Offline OCR for image-only pages is not currently supported.</div>}
-  </div>:<div className={`epub-stage ${readerLayout==='pages'?'epub-paginated':'epub-scrolled'}`} id="epub-view" ref={epubRef} onClick={handleReaderTap}>{!bookFile&&<div className="reader-loading">Opening your book…</div>}</div>}
+  </div>:<div className={`epub-stage ${readerLayout==='pages'?'epub-paginated':'epub-scrolled'} ${epubTurnDirection?`epub-turn-${epubTurnDirection}`:''}`} id="epub-view" ref={epubRef} onClick={handleReaderTap}>{!bookFile&&<div className="reader-loading">Opening your book…</div>}</div>}
   {readerBarsVisible&&<footer className="reader-bottom">
    {book.format==='PDF'?<>
     {readerLayout==='pages'&&<button className="icon-button" disabled={page<=1} onClick={()=>setPage(p=>Math.max(1,p-1))}><ChevronLeft/></button>}
     <span>Page <input aria-label="Page number" type="number" min="1" max={pages||undefined} value={pageInput} onChange={e=>setPageInput(e.target.value)} onBlur={()=>goToPage(pageInput)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();goToPage(pageInput);e.currentTarget.blur()}}}/> of {pages||'—'}</span>
     {readerLayout==='pages'&&<button className="icon-button" disabled={!!pages&&page>=pages} onClick={()=>setPage(p=>p+1)}><ChevronRight/></button>}
    </>:<>
-    {readerLayout==='pages'&&<button className="icon-button" onClick={()=>renditionRef.current?.prev()}><ChevronLeft/></button>}
+    {readerLayout==='pages'&&<button className="icon-button" onClick={()=>turnEpub('prev')}><ChevronLeft/></button>}
     <span>Reading · {Math.round(epubProgress)}%</span>
-    {readerLayout==='pages'&&<button className="icon-button" onClick={()=>renditionRef.current?.next()}><ChevronRight/></button>}
+    {readerLayout==='pages'&&<button className="icon-button" onClick={()=>turnEpub('next')}><ChevronRight/></button>}
    </>}
   </footer>}
   {showNote&&<div className="modal-backdrop" onClick={()=>setShowNote(false)}><div className="note-modal" onClick={e=>e.stopPropagation()}>
