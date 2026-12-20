@@ -210,7 +210,7 @@
 /* EPUB page mode uses EPUB.js horizontal pagination; scroll mode remains vertical. */
 .reader-shell>.epub-stage.epub-paginated {
  overflow:hidden;
- touch-action:pan-x pan-y;
+ touch-action:pan-y;
  overscroll-behavior:contain;
 }
 .reader-shell>.epub-stage.epub-scrolled {
@@ -415,7 +415,7 @@
  }
  .reader-shell>.pdf-stage {padding:0 env(safe-area-inset-right,0px) calc(98px + env(safe-area-inset-bottom,0px)) env(safe-area-inset-left,0px)}
  .reader-shell>.epub-stage {padding:calc(65px + env(safe-area-inset-top,0px)) calc(8px + env(safe-area-inset-right,0px)) calc(61px + env(safe-area-inset-bottom,0px)) calc(8px + env(safe-area-inset-left,0px))}
- .reader-shell>.epub-stage.epub-paginated {overflow:hidden;touch-action:pan-x pan-y}
+ .reader-shell>.epub-stage.epub-paginated {overflow:hidden;touch-action:pan-y}
  .reader-shell>.epub-stage.epub-scrolled {overflow:auto;touch-action:pan-y}
  .reader-shell.reader-controls-hidden>.pdf-stage {padding:0 env(safe-area-inset-right,0px) calc(45px + env(safe-area-inset-bottom,0px)) env(safe-area-inset-left,0px)}
  .reader-shell.reader-controls-hidden>.epub-stage {padding:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}

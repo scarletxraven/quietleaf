@@ -557,9 +557,13 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     const contentDocuments:Document[]=[];
     const clickHandlers=new Map<Document,()=>void>();
     const touchStarts=new Map<Document,{x:number;y:number;startedAt:number}>();
+    const pointerStarts=new Map<Document,{x:number;y:number;startedAt:number}>();
     const touchStartHandlers=new Map<Document,(event:TouchEvent)=>void>();
     const touchEndHandlers=new Map<Document,(event:TouchEvent)=>void>();
     const touchCancelHandlers=new Map<Document,()=>void>();
+    const pointerStartHandlers=new Map<Document,(event:PointerEvent)=>void>();
+    const pointerEndHandlers=new Map<Document,(event:PointerEvent)=>void>();
+    const pointerCancelHandlers=new Map<Document,()=>void>();
     const hideControls=()=>{setControls(false);setShowSettings(false)};
     rendition.hooks.content.register((contents:any)=>{
      const contentDocument=contents.document as Document;
@@ -571,6 +575,15 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       }
       if(contentDocument.getSelection()?.toString().trim())return;
       readingTapHandlerRef.current();
+     };
+     const turnFromGesture=(start:{x:number;y:number;startedAt:number},x:number,y:number)=>{
+      if(Date.now()-lastEpubSwipeAtRef.current<400)return;
+      const dx=x-start.x;
+      const dy=y-start.y;
+      if(Math.abs(dx)<55||Math.abs(dx)<Math.abs(dy)*1.3||Date.now()-start.startedAt>800)return;
+      if(contentDocument.getSelection()?.toString().trim()&&!pendingSelectionRef.current)return;
+      lastEpubSwipeAtRef.current=Date.now();
+      turnEpub(dx<0?'next':'prev');
      };
      const onTouchStart=(event:TouchEvent)=>{
       if(readerLayout!=='pages'||event.touches.length!==1){
@@ -585,25 +598,40 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       touchStarts.delete(contentDocument);
       if(!start||readerLayout!=='pages'||event.changedTouches.length!==1)return;
       const touch=event.changedTouches[0];
-      const dx=touch.clientX-start.x;
-      const dy=touch.clientY-start.y;
-      if(Math.abs(dx)<55||Math.abs(dx)<Math.abs(dy)*1.3||Date.now()-start.startedAt>800)return;
-      if(contentDocument.getSelection()?.toString().trim()&&!pendingSelectionRef.current)return;
-      lastEpubSwipeAtRef.current=Date.now();
-      turnEpub(dx<0?'next':'prev');
+      turnFromGesture(start,touch.clientX,touch.clientY);
      };
      const onTouchCancel=()=>touchStarts.delete(contentDocument);
+     const onPointerDown=(event:PointerEvent)=>{
+      if(readerLayout!=='pages'||event.pointerType!=='touch'){
+       pointerStarts.delete(contentDocument);
+       return;
+      }
+      pointerStarts.set(contentDocument,{x:event.clientX,y:event.clientY,startedAt:Date.now()});
+     };
+     const onPointerUp=(event:PointerEvent)=>{
+      const start=pointerStarts.get(contentDocument);
+      pointerStarts.delete(contentDocument);
+      if(!start||readerLayout!=='pages')return;
+      turnFromGesture(start,event.clientX,event.clientY);
+     };
+     const onPointerCancel=()=>pointerStarts.delete(contentDocument);
      contentDocument.addEventListener('wheel',hideControls,{passive:true});
      contentDocument.addEventListener('touchmove',hideControls,{passive:true});
      contentDocument.addEventListener('click',toggleControls);
      contentDocument.addEventListener('touchstart',onTouchStart,{passive:true});
      contentDocument.addEventListener('touchend',onTouchEnd,{passive:true});
      contentDocument.addEventListener('touchcancel',onTouchCancel,{passive:true});
+     contentDocument.addEventListener('pointerdown',onPointerDown,{passive:true});
+     contentDocument.addEventListener('pointerup',onPointerUp,{passive:true});
+     contentDocument.addEventListener('pointercancel',onPointerCancel,{passive:true});
      contentDocuments.push(contentDocument);
      clickHandlers.set(contentDocument,toggleControls);
      touchStartHandlers.set(contentDocument,onTouchStart);
      touchEndHandlers.set(contentDocument,onTouchEnd);
      touchCancelHandlers.set(contentDocument,onTouchCancel);
+     pointerStartHandlers.set(contentDocument,onPointerDown);
+     pointerEndHandlers.set(contentDocument,onPointerUp);
+     pointerCancelHandlers.set(contentDocument,onPointerCancel);
     });
     const onSelected=(epubCfi:string,contents:any)=>{
      if(!active||!epubCfi)return;
@@ -671,6 +699,12 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       if(onTouchEnd)contentDocument.removeEventListener('touchend',onTouchEnd);
       const onTouchCancel=touchCancelHandlers.get(contentDocument);
       if(onTouchCancel)contentDocument.removeEventListener('touchcancel',onTouchCancel);
+      const onPointerDown=pointerStartHandlers.get(contentDocument);
+      if(onPointerDown)contentDocument.removeEventListener('pointerdown',onPointerDown);
+      const onPointerUp=pointerEndHandlers.get(contentDocument);
+      if(onPointerUp)contentDocument.removeEventListener('pointerup',onPointerUp);
+      const onPointerCancel=pointerCancelHandlers.get(contentDocument);
+      if(onPointerCancel)contentDocument.removeEventListener('pointercancel',onPointerCancel);
       const toggleControls=clickHandlers.get(contentDocument);
       if(toggleControls)contentDocument.removeEventListener('click',toggleControls);
      });
@@ -721,7 +755,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    renditionRef.current.themes.default({
     html:{
      color:`${c.color} !important`,
-     background:`${c.background} !important`
+     background:`${c.background} !important`,
+     'touch-action':'pan-y !important'
     },
     body:{
      color:`${c.color} !important`,
@@ -730,7 +765,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      'line-height':'1.65',
      'font-family':'Georgia, serif',
      'user-select':'text !important',
-     '-webkit-user-select':'text !important'
+     '-webkit-user-select':'text !important',
+     'touch-action':'pan-y !important'
     },
     'body *':{
      color:`${c.color} !important`,
