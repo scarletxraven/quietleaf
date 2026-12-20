@@ -3,7 +3,7 @@
  position:absolute;
  left:50%;
  right:auto;
- z-index:2;
+ z-index:100;
  transition:opacity .15s ease,transform .15s ease,visibility .15s ease;
  border:1px solid rgba(255,255,255,.5);
  border-radius:999px;
@@ -149,6 +149,18 @@
  padding:80px 25px 73px;
 }
 
+/* EPUB page mode uses EPUB.js horizontal pagination; scroll mode remains vertical. */
+.reader-shell>.epub-stage.epub-paginated {
+ overflow:hidden;
+ touch-action:pan-x pan-y;
+ overscroll-behavior:contain;
+}
+.reader-shell>.epub-stage.epub-scrolled {
+ overflow:auto;
+ touch-action:pan-y;
+ overscroll-behavior:contain;
+}
+
 .reader-shell.reader-controls-hidden>.pdf-stage {padding:30px 10px 60px}
 .reader-shell.reader-controls-hidden>.epub-stage {padding:15px 25px}
 
@@ -243,9 +255,26 @@
 ::highlight(quietleaf-highlight-blue) {background-color:#8fc9ef9c}
 ::highlight(quietleaf-highlight-pink) {background-color:#e8a9c59c}
 
+
+/* The PDF alone receives pinch transforms; reader chrome stays outside this layer. */
+.reader-shell>.pdf-stage .pdf-zoom-layer {
+ position:relative;
+ min-width:100%;
+ transform-origin:0 0;
+ will-change:transform;
+}
+
+/* Keep selection actions in the reader chrome, never inside the zoomed PDF surface. */
+.reader-shell>.selection-toolbar {
+ position:fixed;
+ z-index:120;
+ top:calc(74px + env(safe-area-inset-top,0px));
+ left:50%;
+}
+
 .selection-toolbar {
- position:absolute;
- z-index:6;
+ position:fixed;
+ z-index:120;
  top:74px;
  left:50%;
  display:flex;
@@ -328,6 +357,8 @@
  }
  .reader-shell>.pdf-stage {padding:0 env(safe-area-inset-right,0px) calc(98px + env(safe-area-inset-bottom,0px)) env(safe-area-inset-left,0px)}
  .reader-shell>.epub-stage {padding:calc(65px + env(safe-area-inset-top,0px)) calc(8px + env(safe-area-inset-right,0px)) calc(61px + env(safe-area-inset-bottom,0px)) calc(8px + env(safe-area-inset-left,0px))}
+ .reader-shell>.epub-stage.epub-paginated {overflow:hidden;touch-action:pan-x pan-y}
+ .reader-shell>.epub-stage.epub-scrolled {overflow:auto;touch-action:pan-y}
  .reader-shell.reader-controls-hidden>.pdf-stage {padding:0 env(safe-area-inset-right,0px) calc(45px + env(safe-area-inset-bottom,0px)) env(safe-area-inset-left,0px)}
  .reader-shell.reader-controls-hidden>.epub-stage {padding:0 env(safe-area-inset-right,0px) 0 env(safe-area-inset-left,0px)}
  .reader-shell>.reader-settings {top:calc(64px + env(safe-area-inset-top,0px));right:calc(10px + env(safe-area-inset-right,0px))}
