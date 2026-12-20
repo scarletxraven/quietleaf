@@ -6,6 +6,7 @@ import './update-prompt.css';
 
 export default function UpdatePrompt(){
  const [visible,setVisible]=useState(false);
+ const [available,setAvailable]=useState(false);
  const [updating,setUpdating]=useState(false);
  const updateServiceWorker=useRef<(reloadPage?:boolean)=>Promise<void>>(async()=>{});
  const dialogRef=useRef<HTMLElement>(null);
@@ -22,6 +23,7 @@ export default function UpdatePrompt(){
   const update=registerSW({
    immediate:true,
    onNeedRefresh(){
+    setAvailable(true);
     setVisible(true);
    },
    onRegisteredSW(_swUrl,registration){
@@ -73,9 +75,9 @@ export default function UpdatePrompt(){
   }
  }
 
- if(!visible)return null;
+ if(!available)return null;
 
- return <div className="update-prompt-backdrop" onClick={()=>setVisible(false)}>
+ return <>{!visible&&<button className="update-prompt-reminder" type="button" onClick={()=>setVisible(true)}><RefreshCw size={15}/> Update available <span>Review</span></button>}{visible&&<div className="update-prompt-backdrop" onClick={()=>setVisible(false)}>
   <section
    className="update-prompt-dialog"
    role="dialog"
@@ -99,5 +101,5 @@ export default function UpdatePrompt(){
     <button className="update-prompt-later" type="button" onClick={()=>setVisible(false)}>Not now</button>
    </div>
   </section>
- </div>;
+ </div>}</>;
 }

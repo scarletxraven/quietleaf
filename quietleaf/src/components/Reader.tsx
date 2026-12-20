@@ -164,7 +164,6 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const [epubProgress,setEpubProgress]=useState(book.progress);
  const [bookFile,setBookFile]=useState<Blob|null>(null);
  const [epubRenditionReady,setEpubRenditionReady]=useState(false);
- const [epubTurnDirection,setEpubTurnDirection]=useState<'next'|'prev'|null>(null);
  const [visiblePdfPages,setVisiblePdfPages]=useState(()=>new Set([Math.max(1,book.position||1)]));
  const [pdfPageRatios,setPdfPageRatios]=useState<Record<number,number>>({});
  const [pdfPageDimensions,setPdfPageDimensions]=useState<Record<number,{width:number;height:number}>>({});
@@ -187,7 +186,6 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const pdfStageRef=useRef<HTMLDivElement>(null);
  const pdfZoomLayerRef=useRef<HTMLDivElement>(null);
  const renditionRef=useRef<any>(null);
- const epubTurnTimerRef=useRef<number|null>(null);
  const lastEpubSwipeAtRef=useRef(0);
  const selectedTextRef=useRef<Selection|null>(null);
  const pendingSelectionRef=useRef<PendingSelection|null>(null);
@@ -223,12 +221,6 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const furthestEpubIndexRef=useRef<number|null>(null);
  const furthestEpubProgressRef=useRef(0);
  const furthestEpubPageRef=useRef(book.position||1);
-
- useEffect(()=>{
-  return()=>{
-   if(epubTurnTimerRef.current!==null)window.clearTimeout(epubTurnTimerRef.current);
-  };
- },[]);
 
  useEffect(()=>{
   let cancelled=false;
@@ -628,6 +620,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     const pointerStartHandlers=new Map<Document,(event:PointerEvent)=>void>();
     const pointerEndHandlers=new Map<Document,(event:PointerEvent)=>void>();
     const pointerCancelHandlers=new Map<Document,()=>void>();
+    const selectionCaptureHandlers=new Map<Document,()=>void>();
     const hideControls=()=>{setControls(false);setShowSettings(false)};
     rendition.hooks.content.register((contents:any)=>{
      const contentDocument=contents.document as Document;
@@ -700,6 +693,19 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      contentDocument.addEventListener('pointerdown',onPointerDown,{passive:true});
      contentDocument.addEventListener('pointerup',onPointerUp,{passive:true});
      contentDocument.addEventListener('pointercancel',onPointerCancel,{passive:true});
+     const captureSelection=()=>{
+      window.setTimeout(()=>{
+       const selection=contentDocument.getSelection();
+       if(!selection||selection.isCollapsed||!selection.toString().trim())return;
+       try{
+        const cfi=(contents as any).cfiFromRange(selection.getRangeAt(0));
+        if(cfi)onSelected(cfi,contents);
+       }catch{/* Selection can be transient while the browser updates its range. */}
+      },0);
+     };
+     contentDocument.addEventListener('mouseup',captureSelection);
+     contentDocument.addEventListener('touchend',captureSelection,{passive:true});
+     selectionCaptureHandlers.set(contentDocument,captureSelection);
      contentDocuments.push(contentDocument);
      clickHandlers.set(contentDocument,toggleControls);
      touchStartHandlers.set(contentDocument,onTouchStart);
@@ -784,6 +790,11 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       if(onPointerUp)contentDocument.removeEventListener('pointerup',onPointerUp);
       const onPointerCancel=pointerCancelHandlers.get(contentDocument);
       if(onPointerCancel)contentDocument.removeEventListener('pointercancel',onPointerCancel);
+      const captureSelection=selectionCaptureHandlers.get(contentDocument);
+      if(captureSelection){
+       contentDocument.removeEventListener('mouseup',captureSelection);
+       contentDocument.removeEventListener('touchend',captureSelection);
+      }
       const toggleControls=clickHandlers.get(contentDocument);
       if(toggleControls)contentDocument.removeEventListener('click',toggleControls);
      });
@@ -978,12 +989,6 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   const rendition=renditionRef.current;
   if(!rendition)return;
   clearPendingSelection();
-  setEpubTurnDirection(direction);
-  if(epubTurnTimerRef.current!==null)window.clearTimeout(epubTurnTimerRef.current);
-  epubTurnTimerRef.current=window.setTimeout(()=>{
-   setEpubTurnDirection(null);
-   epubTurnTimerRef.current=null;
-  },650);
   void Promise.resolve(rendition[direction]()).catch(()=>{
    setError('This EPUB page could not be turned. Please try again.');
   });
@@ -1123,8 +1128,11 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const readerBarsVisible=controls||!!pendingSelection;
 
  function renderPdfPage(pageNumber:number,isVisible=true){
-  const width=Math.round(Math.min(pdfAvailableWidth,960)*zoom/100);
   const ratio=pdfPageRatios[pageNumber]||0.707;
+  const pageModeWidth=readerLayout==='pages'
+   ?Math.min(pdfAvailableWidth,960,Math.max(240,(window.innerHeight-150)*ratio))*1.08
+   :Math.min(pdfAvailableWidth,960);
+  const width=Math.round(pageModeWidth*zoom/100);
   // Keep the layout box in the same coordinate space as the rendered canvas.
   // Intrinsic PDF dimensions here caused the wrapper to jump after page 1 loaded.
   const dimensions={width,height:Math.round(width/ratio)};
@@ -1168,14 +1176,14 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    <button type="button" className="selection-dismiss" aria-label="Dismiss selection" onClick={clearPendingSelection}><X size={15}/></button>
   </div>}
   {saveError&&<div className="reader-save-warning" role="status">{saveError}</div>}
-  {error?<div className="reader-error">{error}</div>:book.format==='PDF'?<div className={`pdf-stage ${readerLayout==='scroll'?'scroll-mode':''}`} ref={pdfStageRef} onMouseUp={capturePdfSelection} onTouchEnd={capturePdfSelectionAfterTouch} onClick={handleReaderTap}>
+  {error?<div className="reader-error">{error}</div>:book.format==='PDF'?<div className={`pdf-stage ${readerLayout==='scroll'?'scroll-mode':'page-mode'}`} ref={pdfStageRef} onMouseUp={capturePdfSelection} onTouchEnd={capturePdfSelectionAfterTouch} onClick={handleReaderTap}>
    {bookFile?<Document file={bookFile} onLoadSuccess={({numPages})=>{setPdfRestoreReady(false);setPdfReady(true);setPages(numPages);setPdfPagesWithoutText(new Set());setPdfPageRatios({});setPdfPageDimensions({});setPage(current=>Math.min(Math.max(1,current),numPages));setVisiblePdfPages(new Set([Math.min(Math.max(1,book.position||1),numPages)]))}} onLoadError={()=>setError('Unable to read this PDF. It may be corrupted or password protected.')} loading={<div className="reader-loading">Opening your book…</div>}>
     <div className="pdf-zoom-layer" ref={pdfZoomLayerRef}>
      {readerLayout==='scroll'&&pages>0?Array.from({length:pages},(_,i)=>renderPdfPage(i+1,visiblePdfPages.has(i+1))):renderPdfPage(Math.min(Math.max(1,page),pages||1))}
     </div>
    </Document>:<div className="reader-loading">Opening your book…</div>}
    {pdfPagesWithoutText.has(page)&&<div className="pdf-text-unavailable" role="status">No selectable text on this page. Offline OCR for image-only pages is not currently supported.</div>}
-  </div>:<div className={`epub-stage ${readerLayout==='pages'?'epub-paginated':'epub-scrolled'} ${epubTurnDirection?`epub-turn-${epubTurnDirection}`:''}`} id="epub-view" ref={epubRef} onClick={handleReaderTap}>{!bookFile&&<div className="reader-loading">Opening your book…</div>}</div>}
+  </div>:<div className={`epub-stage ${readerLayout==='pages'?'epub-paginated':'epub-scrolled'}`} id="epub-view" ref={epubRef} onClick={handleReaderTap}>{!bookFile&&<div className="reader-loading">Opening your book…</div>}</div>}
   {readerBarsVisible&&<footer className="reader-bottom">
    {book.format==='PDF'?<>
     {readerLayout==='pages'&&<button className="icon-button" disabled={page<=1} onClick={()=>turnPdfPage('prev')}><ChevronLeft/></button>}
