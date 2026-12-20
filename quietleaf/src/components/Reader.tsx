@@ -155,6 +155,8 @@ function swipeDirection(start:SwipeStart,x:number,y:number):'next'|'prev'|null{
 export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>void;transition?:'push'}){
  const {readerTheme,setReaderTheme,setReaderThemeLinked}=useStore();
  const [page,setPage]=useState(book.position||1);
+ const pageRef=useRef(book.position||1);
+ pageRef.current=page;
  const [pageInput,setPageInput]=useState(String(book.position||1));
  const [pages,setPages]=useState(book.totalPages||0);
  const [pdfReady,setPdfReady]=useState(false);
@@ -621,6 +623,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     const pointerStarts=new Map<Document,{x:number;y:number;startedAt:number}>();
     const touchStartHandlers=new Map<Document,(event:TouchEvent)=>void>();
     const touchEndHandlers=new Map<Document,(event:TouchEvent)=>void>();
+    const touchMoveHandlers=new Map<Document,(event:TouchEvent)=>void>();
     const touchCancelHandlers=new Map<Document,()=>void>();
     const pointerStartHandlers=new Map<Document,(event:PointerEvent)=>void>();
     const pointerEndHandlers=new Map<Document,(event:PointerEvent)=>void>();
@@ -653,6 +656,16 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       const touch=event.touches[0];
       touchStarts.set(contentDocument,{x:touch.clientX,y:touch.clientY,startedAt:Date.now()});
      };
+     const onTouchMove=(event:TouchEvent)=>{
+      const start=touchStarts.get(contentDocument);
+      if(!start||readerLayout!=='pages'||event.touches.length!==1)return;
+      const touch=event.touches[0];
+      const dx=touch.clientX-start.x;
+      const dy=touch.clientY-start.y;
+      // Claim horizontal gestures inside the EPUB iframe so the browser does not
+      // consume the swipe as native navigation/scrolling before touchend.
+      if(Math.abs(dx)>8&&Math.abs(dx)>Math.abs(dy)*1.15&&event.cancelable)event.preventDefault();
+     };
      const onTouchEnd=(event:TouchEvent)=>{
       const start=touchStarts.get(contentDocument);
       touchStarts.delete(contentDocument);
@@ -678,7 +691,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      contentDocument.addEventListener('wheel',hideControls,{passive:true});
      contentDocument.addEventListener('touchmove',hideControls,{passive:true});
      contentDocument.addEventListener('click',toggleControls);
+     contentDocument.documentElement.style.touchAction=readerLayout==='pages'?'pan-y':'auto';
+     if(contentDocument.body)contentDocument.body.style.touchAction=readerLayout==='pages'?'pan-y':'auto';
      contentDocument.addEventListener('touchstart',onTouchStart,{passive:true});
+     contentDocument.addEventListener('touchmove',onTouchMove,{passive:false});
      contentDocument.addEventListener('touchend',onTouchEnd,{passive:true});
      contentDocument.addEventListener('touchcancel',onTouchCancel,{passive:true});
      contentDocument.addEventListener('pointerdown',onPointerDown,{passive:true});
@@ -688,6 +704,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      clickHandlers.set(contentDocument,toggleControls);
      touchStartHandlers.set(contentDocument,onTouchStart);
      touchEndHandlers.set(contentDocument,onTouchEnd);
+     touchMoveHandlers.set(contentDocument,onTouchMove);
      touchCancelHandlers.set(contentDocument,onTouchCancel);
      pointerStartHandlers.set(contentDocument,onPointerDown);
      pointerEndHandlers.set(contentDocument,onPointerUp);
@@ -755,6 +772,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       contentDocument.removeEventListener('touchmove',hideControls);
       const onTouchStart=touchStartHandlers.get(contentDocument);
       if(onTouchStart)contentDocument.removeEventListener('touchstart',onTouchStart);
+      const onTouchMove=touchMoveHandlers.get(contentDocument);
+      if(onTouchMove)contentDocument.removeEventListener('touchmove',onTouchMove);
       const onTouchEnd=touchEndHandlers.get(contentDocument);
       if(onTouchEnd)contentDocument.removeEventListener('touchend',onTouchEnd);
       const onTouchCancel=touchCancelHandlers.get(contentDocument);
@@ -1020,7 +1039,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  function turnPdfPage(direction:'next'|'prev'){
   if(book.format!=='PDF'||!pages)return;
   const delta=direction==='next'?1:-1;
-  const target=Math.min(pages,Math.max(1,page+delta));
+  const target=Math.min(pages,Math.max(1,pageRef.current+delta));
+  pageRef.current=target;
   setPage(target);
   setPageInput(String(target));
  }
@@ -1105,7 +1125,9 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  function renderPdfPage(pageNumber:number,isVisible=true){
   const width=Math.round(Math.min(pdfAvailableWidth,960)*zoom/100);
   const ratio=pdfPageRatios[pageNumber]||0.707;
-  const dimensions=pdfPageDimensions[pageNumber]||{width,height:width/ratio};
+  // Keep the layout box in the same coordinate space as the rendered canvas.
+  // Intrinsic PDF dimensions here caused the wrapper to jump after page 1 loaded.
+  const dimensions={width,height:Math.round(width/ratio)};
   const devicePixelRatio=Math.min(window.devicePixelRatio||1,3);
   const updateDimensions=({width:pageWidth,height:pageHeight,rotate}:{width:number;height:number;rotate:number})=>updatePdfPageDimensions(pageNumber,pageWidth,pageHeight,rotate);
   return <div className="pdf-page-wrap" data-page={pageNumber} key={pageNumber} style={dimensions}>{isVisible&&<Page pageNumber={pageNumber} width={width} devicePixelRatio={devicePixelRatio} renderTextLayer renderAnnotationLayer onLoadSuccess={page=>{markPdfPageLoaded(pageNumber);updateDimensions(page)}} onRenderSuccess={updateDimensions} onGetTextSuccess={({items})=>updatePdfPageText(pageNumber,items.some(item=>'str'in item&&item.str.trim().length>0))} onRenderTextLayerSuccess={applyPdfHighlights}/>}</div>;
