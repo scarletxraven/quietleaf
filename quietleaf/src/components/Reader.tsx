@@ -186,6 +186,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const pdfStageRef=useRef<HTMLDivElement>(null);
  const pdfZoomLayerRef=useRef<HTMLDivElement>(null);
  const renditionRef=useRef<any>(null);
+ const epubLocationsRef=useRef<any>(null);
  const lastEpubSwipeAtRef=useRef(0);
  const selectedTextRef=useRef<Selection|null>(null);
  const pendingSelectionRef=useRef<PendingSelection|null>(null);
@@ -601,7 +602,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    void bookFile.arrayBuffer().then(bookData=>{
     if(!active)return;
     try{
-    const rendition=ePub(bookData).renderTo(epubElement,{
+    const epubBook=ePub(bookData);
+    const rendition=epubBook.renderTo(epubElement,{
      width:'100%',
      height:'100%',
      flow:readerLayout==='scroll'?'scrolled-doc':'paginated',
@@ -609,6 +611,13 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     });
     renditionRef.current=rendition;
     setEpubRenditionReady(true);
+    // Generate stable book-wide EPUB locations for PDF-style page navigation.
+    void epubBook.ready.then(()=>epubBook.locations.generate(1000)).then(()=>{
+     if(!active)return;
+     epubLocationsRef.current=epubBook.locations;
+     const total=epubBook.locations.length();
+     if(total>0)setPages(total);
+    }).catch(()=>{/* Reading remains available if location indexing fails. */});
     const contentDocuments:Document[]=[];
     const clickHandlers=new Map<Document,()=>void>();
     const touchStarts=new Map<Document,{x:number;y:number;startedAt:number}>();
@@ -737,8 +746,12 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      const current=location.start;
      const displayed=current.displayed;
      const progress=Math.max(0,Math.min(100,(current.percentage||0)*100));
-     const currentPage=displayed?.page||1;
+     const locations=epubLocationsRef.current;
+     const locationIndex=locations&&current.cfi?locations.locationFromCfi(current.cfi):-1;
+     const currentPage=locationIndex>=0?locationIndex+1:(displayed?.page||1);
      const currentIndex=typeof current.index==='number'?current.index:0;
+     if(locations){const total=locations.length();if(total>0&&total!==pages)setPages(total);}
+     setPageInput(String(currentPage));
      if(!epubInitialPageResolvedRef.current){
       furthestTrackedPageRef.current=currentPage;
       epubInitialPageResolvedRef.current=true;
@@ -761,7 +774,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      setEpubProgress(progress);
      void saveProgress({
       epubCfi:current.cfi,
-      position:displayed?.page||1,
+      position:currentPage,
       progress
      });
     };
@@ -800,6 +813,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      });
      rendition.destroy();
      renditionRef.current=null;
+     epubLocationsRef.current=null;
      appliedEpubAnnotationsRef.current.clear();
     };
     }catch{
@@ -1038,6 +1052,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   if(book.format==='PDF'&&readerLayout==='scroll'){
    const stage=pdfStageRef.current;
    if(stage)scrollToPdfLocation(stage,{position:target,scrollOffset:0});
+  }else if(book.format==='EPUB'){
+   const cfi=epubLocationsRef.current?.cfiFromLocation(target-1);
+   const rendition=renditionRef.current;
+   if(cfi&&rendition){clearPendingSelection();void Promise.resolve(rendition.display(cfi)).catch(()=>setError('This EPUB location could not be opened. Please try another page.'));}
   }
  }
 
@@ -1190,9 +1208,9 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     <span>Page <input aria-label="Page number" type="number" min="1" max={pages||undefined} value={pageInput} onChange={e=>setPageInput(e.target.value)} onBlur={()=>goToPage(pageInput)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();goToPage(pageInput);e.currentTarget.blur()}}}/> of {pages||'—'}</span>
     {readerLayout==='pages'&&<button className="icon-button" disabled={!!pages&&page>=pages} onClick={()=>turnPdfPage('next')}><ChevronRight/></button>}
    </>:<>
-    {readerLayout==='pages'&&<button className="icon-button" onClick={()=>turnEpub('prev')}><ChevronLeft/></button>}
-    <span>Reading · {Math.round(epubProgress)}%</span>
-    {readerLayout==='pages'&&<button className="icon-button" onClick={()=>turnEpub('next')}><ChevronRight/></button>}
+     {readerLayout==='pages'&&<button className="icon-button" aria-label="Previous page" disabled={page<=1} onClick={()=>turnEpub('prev')}><ChevronLeft/></button>}
+     <span>Page <input aria-label="EPUB page number" type="number" min="1" max={pages||undefined} value={pageInput} onChange={e=>setPageInput(e.target.value)} onBlur={()=>goToPage(pageInput)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();goToPage(pageInput);e.currentTarget.blur()}}}/> of {pages||'—'} · {Math.round(epubProgress)}%</span>
+     {readerLayout==='pages'&&<button className="icon-button" aria-label="Next page" disabled={!!pages&&page>=pages} onClick={()=>turnEpub('next')}><ChevronRight/></button>}
    </>}
   </footer>}
   {showNote&&<div className="modal-backdrop" onClick={()=>setShowNote(false)}><div className="note-modal" onClick={e=>e.stopPropagation()}>
