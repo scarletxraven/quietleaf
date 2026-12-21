@@ -616,7 +616,13 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      if(!active)return;
      epubLocationsRef.current=epubBook.locations;
      const total=epubBook.locations.length();
-     if(total>0)setPages(total);
+     if(total>0){
+      setPages(total);
+      // Reconcile the initial position after the location index is ready.
+      // The first relocated event can arrive before EPUB locations exist.
+      const current=rendition.currentLocation() as any;
+      if(current?.start)onRelocated(current);
+     }
     }).catch(()=>{/* Reading remains available if location indexing fails. */});
     const contentDocuments:Document[]=[];
     const clickHandlers=new Map<Document,()=>void>();
@@ -630,7 +636,6 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     const pointerEndHandlers=new Map<Document,(event:PointerEvent)=>void>();
     const pointerCancelHandlers=new Map<Document,()=>void>();
     const selectionCaptureHandlers=new Map<Document,()=>void>();
-    const hideControls=()=>{setControls(false);setShowSettings(false)};
     rendition.hooks.content.register((contents:any)=>{
      const contentDocument=contents.document as Document;
      const toggleControls=()=>{
@@ -690,8 +695,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       turnFromGesture(start,event.clientX,event.clientY);
      };
      const onPointerCancel=()=>pointerStarts.delete(contentDocument);
-     contentDocument.addEventListener('wheel',hideControls,{passive:true});
-     contentDocument.addEventListener('touchmove',hideControls,{passive:true});
+     // Do not hide the reader chrome on touchmove: the same event is used to
+     // recognize horizontal page-turn swipes, and hiding here strands the bar.
      contentDocument.addEventListener('click',toggleControls);
      contentDocument.documentElement.style.touchAction=readerLayout==='pages'?'pan-y':'auto';
      if(contentDocument.body)contentDocument.body.style.touchAction=readerLayout==='pages'?'pan-y':'auto';
@@ -747,8 +752,14 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      const displayed=current.displayed;
      const progress=Math.max(0,Math.min(100,(current.percentage||0)*100));
      const locations=epubLocationsRef.current;
+     const totalLocations=locations?.length()||pages;
      const locationIndex=locations&&current.cfi?locations.locationFromCfi(current.cfi):-1;
-     const currentPage=locationIndex>=0?locationIndex+1:(displayed?.page||1);
+     // displayed.page is only a chapter-local page number. Use the book-wide
+     // percentage as a fallback so a multi-chapter EPUB never gets stuck at
+     // the last page number of its first spine item.
+     const percentagePage=totalLocations>0?Math.max(1,Math.min(totalLocations,Math.ceil((current.percentage||0)*totalLocations))):1;
+     const currentPage=locationIndex>=0?locationIndex+1:(totalLocations>0?percentagePage:(displayed?.page||1));
+     pageRef.current=currentPage;
      const currentIndex=typeof current.index==='number'?current.index:0;
      if(locations){const total=locations.length();if(total>0&&total!==pages)setPages(total);}
      setPageInput(String(currentPage));
@@ -787,8 +798,6 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      rendition.off('relocated',onRelocated);
      rendition.off('selected',onSelected);
      contentDocuments.forEach(contentDocument=>{
-      contentDocument.removeEventListener('wheel',hideControls);
-      contentDocument.removeEventListener('touchmove',hideControls);
       const onTouchStart=touchStartHandlers.get(contentDocument);
       if(onTouchStart)contentDocument.removeEventListener('touchstart',onTouchStart);
       const onTouchMove=touchMoveHandlers.get(contentDocument);
@@ -1003,9 +1012,20 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   const rendition=renditionRef.current;
   if(!rendition)return;
   clearPendingSelection();
-  void Promise.resolve(rendition[direction]()).catch(()=>{
-   setError('This EPUB page could not be turned. Please try again.');
-  });
+  setShowSettings(false);
+  setControls(true);
+  const total=epubLocationsRef.current?.length()||pages;
+  const delta=direction==='next'?1:-1;
+  const target=Math.min(total||Number.MAX_SAFE_INTEGER,Math.max(1,pageRef.current+delta));
+  const cfi=epubLocationsRef.current?.cfiFromLocation(target-1);
+  if(cfi){
+   pageRef.current=target;
+   setPage(target);
+   setPageInput(String(target));
+   void Promise.resolve(rendition.display(cfi)).catch(()=>setError('This EPUB page could not be turned. Please try again.'));
+   return;
+  }
+  void Promise.resolve(rendition[direction]()).catch(()=>setError('This EPUB page could not be turned. Please try again.'));
  }
 
  function setReadingScale(value:number,anchor?:{clientX:number;clientY:number}){
@@ -1048,6 +1068,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   if(!/^\d+$/.test(value))return;
   const target=Math.min(Math.max(1,Number(value)),pages||Number.MAX_SAFE_INTEGER);
   setPage(target);
+  pageRef.current=target;
   setPageInput(String(target));
   if(book.format==='PDF'&&readerLayout==='scroll'){
    const stage=pdfStageRef.current;
