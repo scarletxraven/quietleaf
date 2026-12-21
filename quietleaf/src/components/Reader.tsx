@@ -682,6 +682,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     }).catch(()=>{/* Reading remains available if location indexing fails. */});
     const contentDocuments:Document[]=[];
     const clickHandlers=new Map<Document,(event:MouseEvent)=>void>();
+    const touchTapHandlers=new Map<Document,{start:(event:TouchEvent)=>void;move:(event:TouchEvent)=>void;end:(event:TouchEvent)=>void}>();
     const selectionCaptureHandlers=new Map<Document,()=>void>();
     const keyHandlers=new Map<Document,(event:KeyboardEvent)=>void>();
     const wheelHandlers=new Map<Document,(event:WheelEvent)=>void>();
@@ -705,6 +706,38 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       }
       readingTapHandlerRef.current();
      };
+     let touchStart:{x:number;y:number;startedAt:number;moved:boolean}|null=null;
+     const onTouchStart=(event:TouchEvent)=>{
+      if(event.touches.length!==1){touchStart=null;return}
+      const touch=event.touches[0];
+      touchStart={x:touch.clientX,y:touch.clientY,startedAt:Date.now(),moved:false};
+     };
+     const onTouchMove=(event:TouchEvent)=>{
+      if(!touchStart||event.touches.length!==1){touchStart=null;return}
+      const touch=event.touches[0];
+      if(Math.hypot(touch.clientX-touchStart.x,touch.clientY-touchStart.y)>8)touchStart.moved=true;
+     };
+     const onTouchEnd=(event:TouchEvent)=>{
+      const start=touchStart;
+      touchStart=null;
+      if(!start||start.moved||Date.now()-start.startedAt>500||event.changedTouches.length!==1)return;
+      if(contentDocument.getSelection()?.toString().trim())return;
+      const touch=event.changedTouches[0];
+      epubSuppressClickUntilRef.current=Date.now()+500;
+      if(pendingSelectionRef.current){
+       clearPendingSelection();
+       return;
+      }
+      const frame=contentDocument.defaultView?.frameElement as HTMLIFrameElement|null;
+      const stage=epubRef.current;
+      if(frame&&stage){
+       const stageRect=stage.getBoundingClientRect();
+       const pointX=frame.getBoundingClientRect().left+touch.clientX-stageRect.left;
+       if(pointX<stageRect.width/3){turnEpub('prev',true);return}
+       if(pointX>stageRect.width*2/3){turnEpub('next',true);return}
+      }
+      readingTapHandlerRef.current();
+     };
      // Keep keyboard page navigation available inside EPUB content.
      const onKeyDown=(event:KeyboardEvent)=>{
       if(event.key==='ArrowRight'||event.key==='PageDown'){event.preventDefault();turnEpub('next');}
@@ -721,6 +754,9 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      const onPointerUp=(event:PointerEvent)=>handleEpubPointerUp(event);
      const onPointerCancel=(event:PointerEvent)=>handleEpubPointerCancel(event);
      contentDocument.addEventListener('click',toggleControls);
+     contentDocument.addEventListener('touchstart',onTouchStart,{passive:true});
+     contentDocument.addEventListener('touchmove',onTouchMove,{passive:true});
+     contentDocument.addEventListener('touchend',onTouchEnd,{passive:true});
      contentDocument.addEventListener('keydown',onKeyDown);
      contentDocument.addEventListener('wheel',onWheel,{passive:false});
      contentDocument.addEventListener('pointerdown',onPointerDown);
@@ -748,6 +784,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      selectionCaptureHandlers.set(contentDocument,captureSelection);
      contentDocuments.push(contentDocument);
      clickHandlers.set(contentDocument,toggleControls);
+     touchTapHandlers.set(contentDocument,{start:onTouchStart,move:onTouchMove,end:onTouchEnd});
      keyHandlers.set(contentDocument,onKeyDown);
      wheelHandlers.set(contentDocument,onWheel);
      pointerHandlers.set(contentDocument,{down:onPointerDown,move:onPointerMove,up:onPointerUp,cancel:onPointerCancel});
@@ -847,6 +884,12 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       }
       const toggleControls=clickHandlers.get(contentDocument);
       if(toggleControls)contentDocument.removeEventListener('click',toggleControls);
+      const touchTap=touchTapHandlers.get(contentDocument);
+      if(touchTap){
+       contentDocument.removeEventListener('touchstart',touchTap.start);
+       contentDocument.removeEventListener('touchmove',touchTap.move);
+       contentDocument.removeEventListener('touchend',touchTap.end);
+      }
       const onKeyDown=keyHandlers.get(contentDocument);
       if(onKeyDown)contentDocument.removeEventListener('keydown',onKeyDown);
       const onWheel=wheelHandlers.get(contentDocument);
