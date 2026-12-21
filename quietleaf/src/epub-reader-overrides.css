@@ -9,7 +9,7 @@
   overflow-y: hidden !important;
   overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
-  scroll-behavior: smooth;
+  scroll-behavior: auto; /* JS controls smooth scrolling so snaps never fight CSS */
 }
 
 /* Keep the reading viewport stable when the floating controls are hidden. */
@@ -23,7 +23,4 @@
     padding-top: calc(65px + env(safe-area-inset-top, 0px));
     padding-bottom: calc(61px + env(safe-area-inset-bottom, 0px));
   }
-}
-@media (prefers-reduced-motion: reduce) {
-  .reader-shell>.epub-stage.epub-horizontal .epub-container { scroll-behavior: auto; }
 }
