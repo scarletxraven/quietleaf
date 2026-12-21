@@ -1,0 +1,31 @@
+/* QuietLeaf EPUB fixes. Load this after reader-controls.css and responsive.css. */
+.reader-shell>.epub-stage.epub-scrolled {
+  overflow-x: hidden;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y;
+}
+
+.reader-shell>.epub-stage.epub-paginated {
+  overflow: hidden;
+  touch-action: pan-y;
+}
+
+/* Keep the reading viewport stable when the floating controls are hidden. */
+.reader-shell.reader-controls-hidden>.epub-stage {
+  padding-top: 80px;
+  padding-bottom: 73px;
+}
+
+@media (max-width: 760px) {
+  .reader-shell>.epub-stage.epub-scrolled {
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .reader-shell.reader-controls-hidden>.epub-stage {
+    padding-top: calc(65px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(61px + env(safe-area-inset-bottom, 0px));
+  }
+}

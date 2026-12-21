@@ -4,6 +4,7 @@ import {Document,Page,pdfjs} from 'react-pdf';
 import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
 import '../reader-controls.css';
+import '../epub-reader-overrides.css';
 import ePub from 'epubjs';
 import type {Book,Note,ReadingProgress,Session} from '../lib/db';
 import {db} from '../lib/db';
@@ -1014,17 +1015,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   clearPendingSelection();
   setShowSettings(false);
   setControls(true);
-  const total=epubLocationsRef.current?.length()||pages;
-  const delta=direction==='next'?1:-1;
-  const target=Math.min(total||Number.MAX_SAFE_INTEGER,Math.max(1,pageRef.current+delta));
-  const cfi=epubLocationsRef.current?.cfiFromLocation(target-1);
-  if(cfi){
-   pageRef.current=target;
-   setPage(target);
-   setPageInput(String(target));
-   void Promise.resolve(rendition.display(cfi)).catch(()=>setError('This EPUB page could not be turned. Please try again.'));
-   return;
-  }
+  // EPUB is reflowable: move by the renderer's actual visible page, not by
+  // the generated character-location checkpoints (which are not pages).
   void Promise.resolve(rendition[direction]()).catch(()=>setError('This EPUB page could not be turned. Please try again.'));
  }
 
@@ -1053,8 +1045,9 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   const now=Date.now();
   if(now-lastTapRef.current<=350){
    lastTapRef.current=0;
+   // Double-tap zoom is a PDF gesture. On EPUB it unexpectedly changed the
+   // font size when users tapped near the bottom of the reading area.
    if(book.format==='PDF')setReadingScale(zoom>100?100:200,event?{clientX:event.clientX,clientY:event.clientY}:undefined);
-   else setFontSize(current=>current===18?24:18);
    setControls(true);
    setShowSettings(false);
    return;
@@ -1229,9 +1222,9 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     <span>Page <input aria-label="Page number" type="number" min="1" max={pages||undefined} value={pageInput} onChange={e=>setPageInput(e.target.value)} onBlur={()=>goToPage(pageInput)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();goToPage(pageInput);e.currentTarget.blur()}}}/> of {pages||'—'}</span>
     {readerLayout==='pages'&&<button className="icon-button" disabled={!!pages&&page>=pages} onClick={()=>turnPdfPage('next')}><ChevronRight/></button>}
    </>:<>
-     {readerLayout==='pages'&&<button className="icon-button" aria-label="Previous page" disabled={page<=1} onClick={()=>turnEpub('prev')}><ChevronLeft/></button>}
-     <span>Page <input aria-label="EPUB page number" type="number" min="1" max={pages||undefined} value={pageInput} onChange={e=>setPageInput(e.target.value)} onBlur={()=>goToPage(pageInput)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();goToPage(pageInput);e.currentTarget.blur()}}}/> of {pages||'—'} · {Math.round(epubProgress)}%</span>
-     {readerLayout==='pages'&&<button className="icon-button" aria-label="Next page" disabled={!!pages&&page>=pages} onClick={()=>turnEpub('next')}><ChevronRight/></button>}
+     {readerLayout==='pages'&&<button className="icon-button" aria-label="Previous page" disabled={epubProgress<=0.1} onClick={()=>turnEpub('prev')}><ChevronLeft/></button>}
+     <span>{Math.round(epubProgress)}% read</span>
+     {readerLayout==='pages'&&<button className="icon-button" aria-label="Next page" disabled={epubProgress>=99.9} onClick={()=>turnEpub('next')}><ChevronRight/></button>}
    </>}
   </footer>}
   {showNote&&<div className="modal-backdrop" onClick={()=>setShowNote(false)}><div className="note-modal" onClick={e=>e.stopPropagation()}>
