@@ -1,16 +1,45 @@
-/* QuietLeaf EPUB: one horizontal reading mode. The epub.js container scrolls sideways natively. */
+/* QuietLeaf EPUB: navigation is handled by controls and edge taps, not touch swipes. */
 .reader-shell>.epub-stage.epub-horizontal {
   overflow: hidden;
   touch-action: pan-y;
 }
 
 .reader-shell>.epub-stage.epub-horizontal .epub-container {
-  overflow-x: auto !important;
+  overflow-x: hidden !important;
   overflow-y: hidden !important;
   touch-action: pan-y;
-  overscroll-behavior-x: contain;
-  -webkit-overflow-scrolling: touch;
-  scroll-behavior: auto; /* JS controls smooth scrolling so snaps never fight CSS */
+  overscroll-behavior: none;
+}
+
+.epub-page-tap-zones {
+  position: absolute;
+  z-index: 3;
+  inset: 0;
+  pointer-events: none;
+}
+
+.epub-tap-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: min(15vw, 88px);
+  min-width: 48px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  opacity: 0;
+  touch-action: manipulation;
+  pointer-events: auto;
+}
+
+.epub-tap-zone-prev {
+  left: 0;
+}
+
+.epub-tap-zone-next {
+  right: 0;
 }
 
 /* Keep the reading viewport stable when the floating controls are hidden. */

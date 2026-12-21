@@ -165,10 +165,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const [epubProgress,setEpubProgress]=useState(book.progress);
  const [bookFile,setBookFile]=useState<Blob|null>(null);
  const [epubRenditionReady,setEpubRenditionReady]=useState(false);
- const [epubEdge,setEpubEdge]=useState({start:true,end:false});
  const [epubBounds,setEpubBounds]=useState({atStart:true,atEnd:false});
  const epubBoundsRef=useRef({atStart:true,atEnd:false});
- const epubProgressRef=useRef(book.progress);
+ const [epubTurning,setEpubTurning]=useState(false);
+ const epubTurningRef=useRef(false);
  const [visiblePdfPages,setVisiblePdfPages]=useState(()=>new Set([Math.max(1,book.position||1)]));
  const [pdfPageRatios,setPdfPageRatios]=useState<Record<number,number>>({});
  const [pdfPageDimensions,setPdfPageDimensions]=useState<Record<number,{width:number;height:number}>>({});
@@ -192,7 +192,6 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const pdfZoomLayerRef=useRef<HTMLDivElement>(null);
  const renditionRef=useRef<any>(null);
  const epubLocationsRef=useRef<any>(null);
- const lastEpubSwipeAtRef=useRef(0);
  const selectedTextRef=useRef<Selection|null>(null);
  const pendingSelectionRef=useRef<PendingSelection|null>(null);
  const progressRef=useRef<ReadingProgress>({
@@ -636,42 +635,6 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     const clickHandlers=new Map<Document,()=>void>();
     const selectionCaptureHandlers=new Map<Document,()=>void>();
     const keyHandlers=new Map<Document,(event:KeyboardEvent)=>void>();
-    const wheelHandlers=new Map<Document,(event:WheelEvent)=>void>();
-    const disposers:Array<()=>void>=[];
-    // Swipe = exactly one page, through the same turnEpub() the buttons use.
-    const bindSwipe=(target:Document|HTMLElement,isSelecting:()=>boolean)=>{
-     let start:SwipeStart|null=null;
-     const down=(event:TouchEvent)=>{
-      start=event.touches.length===1?{x:event.touches[0].clientX,y:event.touches[0].clientY,startedAt:Date.now()}:null;
-     };
-     const move=(event:TouchEvent)=>{
-      if(!start||event.touches.length!==1||isSelecting())return;
-      const dx=event.touches[0].clientX-start.x;
-      const dy=event.touches[0].clientY-start.y;
-      if(Math.abs(dx)>24&&Math.abs(dx)>Math.abs(dy)*1.15&&event.cancelable)event.preventDefault();
-     };
-     const up=(event:TouchEvent)=>{
-      const begun=start;
-      start=null;
-      if(!begun||event.changedTouches.length!==1||isSelecting())return;
-      if(Date.now()-lastEpubSwipeAtRef.current<500)return;
-      const direction=swipeDirection(begun,event.changedTouches[0].clientX,event.changedTouches[0].clientY);
-      if(!direction)return;
-      lastEpubSwipeAtRef.current=Date.now();
-      turnEpub(direction);
-     };
-     const cancel=()=>{start=null;};
-     target.addEventListener('touchstart',down as EventListener,{passive:true});
-     target.addEventListener('touchmove',move as EventListener,{passive:false});
-     target.addEventListener('touchend',up as EventListener,{passive:true});
-     target.addEventListener('touchcancel',cancel,{passive:true});
-     disposers.push(()=>{
-      target.removeEventListener('touchstart',down as EventListener);
-      target.removeEventListener('touchmove',move as EventListener);
-      target.removeEventListener('touchend',up as EventListener);
-      target.removeEventListener('touchcancel',cancel);
-     });
-    };
     rendition.hooks.content.register((contents:any)=>{
      const contentDocument=contents.document as Document;
      const toggleControls=()=>{
@@ -682,28 +645,15 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       if(contentDocument.getSelection()?.toString().trim())return;
       readingTapHandlerRef.current();
      };
-     // Horizontal reading: the page scrolls sideways natively (touch drag,
-     // trackpad, scrollbar). Add arrow keys and mouse-wheel support on top.
+     // Keep keyboard page navigation available inside EPUB content.
      const onKeyDown=(event:KeyboardEvent)=>{
       if(event.key==='ArrowRight'||event.key==='PageDown'){event.preventDefault();turnEpub('next');}
       else if(event.key==='ArrowLeft'||event.key==='PageUp'){event.preventDefault();turnEpub('prev');}
      };
-     const onWheel=(event:WheelEvent)=>{
-      if(Math.abs(event.deltaY)<=Math.abs(event.deltaX))return;
-      const scroller=(rendition as any).manager?.container as HTMLElement|undefined;
-      if(!scroller)return;
-      event.preventDefault();
-      if(Date.now()-lastEpubSwipeAtRef.current<500)return;
-      lastEpubSwipeAtRef.current=Date.now();
-      turnEpub(event.deltaY>0?'next':'prev');
-     };
      contentDocument.addEventListener('click',toggleControls);
      contentDocument.addEventListener('keydown',onKeyDown);
-     contentDocument.addEventListener('wheel',onWheel,{passive:false});
-     // The browser must not claim horizontal drags, or touchend never reads as a swipe.
      contentDocument.documentElement.style.touchAction='pan-y';
      if(contentDocument.body)contentDocument.body.style.touchAction='pan-y';
-     bindSwipe(contentDocument,()=>!!contentDocument.getSelection()?.toString().trim());
      const captureSelection=()=>{
       window.setTimeout(()=>{
        const selection=contentDocument.getSelection();
@@ -720,7 +670,6 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      contentDocuments.push(contentDocument);
      clickHandlers.set(contentDocument,toggleControls);
      keyHandlers.set(contentDocument,onKeyDown);
-     wheelHandlers.set(contentDocument,onWheel);
     });
     const onSelected=(epubCfi:string,contents:any)=>{
      if(!active||!epubCfi)return;
@@ -741,15 +690,17 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     const onRelocated=(location:any)=>{
      if(!active)return;
      const current=location.start;
-     const bounds={atStart:!!location.atStart,atEnd:!!location.atEnd};
-     epubBoundsRef.current=bounds;
-     setEpubBounds(bounds);
      const displayed=current.displayed;
      const progress=Math.max(0,Math.min(100,(current.percentage||0)*100));
-     epubProgressRef.current=progress;
      const locations=epubLocationsRef.current;
      const totalLocations=locations?.length()||pages;
      const locationIndex=locations&&current.cfi?locations.locationFromCfi(current.cfi):-1;
+     const bounds={
+      atStart:!!location.atStart||(current.index===epubBook.spine.first()?.index&&displayed?.page===1)||locationIndex===0,
+      atEnd:!!location.atEnd||(current.index===epubBook.spine.last()?.index&&typeof displayed?.page==='number'&&displayed.page>=displayed.total)||(totalLocations>0&&locationIndex===totalLocations-1)
+     };
+     epubBoundsRef.current=bounds;
+     setEpubBounds(bounds);
      // displayed.page is only a chapter-local page number. Use the book-wide
      // percentage as a fallback so a multi-chapter EPUB never gets stuck at
      // the last page number of its first spine item.
@@ -792,45 +743,6 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      else if(event.key==='ArrowLeft'||event.key==='PageUp'){event.preventDefault();turnEpub('prev');}
     };
     window.addEventListener('keydown',onWindowKey);
-    // Single source of truth for horizontal position: the scroller's scrollLeft.
-    // Snap to the nearest page boundary when scrolling settles, and keep the
-    // prev/next buttons in sync with the real position.
-    let scroller:HTMLElement|undefined;
-    let snapTimer=0;
-    const syncEdges=()=>{
-     if(!scroller)return;
-     const max=scroller.scrollWidth-scroller.clientWidth;
-     const next={start:scroller.scrollLeft<=2,end:scroller.scrollLeft>=max-2};
-     setEpubEdge(prev=>prev.start===next.start&&prev.end===next.end?prev:next);
-    };
-    const onScrollSettled=()=>{
-     if(!scroller)return;
-     syncEdges();
-     window.clearTimeout(snapTimer);
-     snapTimer=window.setTimeout(()=>{
-      const el=scroller;
-      const delta=epubPageDelta(rendition);
-      if(!el||!delta)return;
-      const max=el.scrollWidth-el.clientWidth;
-      const target=Math.min(max,Math.round(el.scrollLeft/delta)*delta);
-      if(Math.abs(target-el.scrollLeft)>1)el.scrollTo({left:target,behavior:'smooth'});
-     },140);
-    };
-    // The epub.js scroller only exists once the first section is displayed.
-    const attachScroller=()=>{
-     const found=(rendition as any).manager?.container as HTMLElement|undefined;
-     if(!found||found===scroller)return;
-     scroller?.removeEventListener('scroll',onScrollSettled);
-     scroller=found;
-     scroller.addEventListener('scroll',onScrollSettled,{passive:true});
-     bindSwipe(found,()=>false);
-     syncEdges();
-    };
-    const onLayoutChange=()=>{attachScroller();syncEdges();};
-    window.addEventListener('resize',onScrollSettled);
-    [0,150,500,1200,2500].forEach(ms=>window.setTimeout(onLayoutChange,ms));
-    rendition.on('relocated',onLayoutChange);
-    rendition.on('rendered',onLayoutChange);
     rendition.on('relocated',onRelocated);
     rendition.on('selected',onSelected);
     void rendition.display(progressRef.current.epubCfi||undefined).catch(()=>{
@@ -839,13 +751,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     cleanup=()=>{
      rendition.off('relocated',onRelocated);
      rendition.off('selected',onSelected);
-     rendition.off('relocated',onLayoutChange);
-     rendition.off('rendered',onLayoutChange);
-     disposers.splice(0).forEach(dispose=>dispose());
      window.removeEventListener('keydown',onWindowKey);
-     window.clearTimeout(snapTimer);
-     scroller?.removeEventListener('scroll',onScrollSettled);
-     window.removeEventListener('resize',onScrollSettled);
      contentDocuments.forEach(contentDocument=>{
       const captureSelection=selectionCaptureHandlers.get(contentDocument);
       if(captureSelection){
@@ -856,8 +762,6 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       if(toggleControls)contentDocument.removeEventListener('click',toggleControls);
       const onKeyDown=keyHandlers.get(contentDocument);
       if(onKeyDown)contentDocument.removeEventListener('keydown',onKeyDown);
-      const onWheel=wheelHandlers.get(contentDocument);
-      if(onWheel)contentDocument.removeEventListener('wheel',onWheel);
      });
      rendition.destroy();
      renditionRef.current=null;
@@ -1047,34 +951,22 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   selectedTextRef.current=null;
  }
 
- function epubPageDelta(rendition:any):number{
-  const delta=rendition?.manager?.layout?.delta;
-  if(typeof delta==='number'&&delta>0)return delta;
-  return rendition?.manager?.container?.clientWidth||0;
- }
-
  function turnEpub(direction:'next'|'prev'){
   const rendition=renditionRef.current;
-  const scroller=rendition?.manager?.container as HTMLElement|undefined;
-  if(!rendition||!scroller)return;
-  const max=scroller.scrollWidth-scroller.clientWidth;
-  if(direction==='prev'&&((epubBoundsRef.current.atStart||epubProgressRef.current<=0.1)&&scroller.scrollLeft<=2))return;
-  if(direction==='next'&&((epubBoundsRef.current.atEnd||epubProgressRef.current>=99.9)&&scroller.scrollLeft>=max-2))return;
+  if(!rendition||epubTurningRef.current)return;
+  if(direction==='prev'&&epubBoundsRef.current.atStart)return;
+  if(direction==='next'&&epubBoundsRef.current.atEnd)return;
   clearPendingSelection();
   setShowSettings(false);
   setControls(true);
-  const delta=epubPageDelta(rendition);
-  if(!delta)return;
-  // Always move from the nearest page boundary by exactly one page, so a
-  // half-scrolled position never produces a half-visible page.
-  const index=Math.round(scroller.scrollLeft/delta)+(direction==='next'?1:-1);
-  const target=Math.max(0,Math.min(max,index*delta));
-  if(Math.abs(target-scroller.scrollLeft)<2){
-   // Edge of the loaded sections: let epub.js load the neighbouring chapter.
-   void Promise.resolve(rendition[direction]()).catch(()=>setError('This EPUB page could not be turned. Please try again.'));
-   return;
-  }
-  scroller.scrollTo({left:target,behavior:'smooth'});
+  epubTurningRef.current=true;
+  setEpubTurning(true);
+  void Promise.resolve(rendition[direction]())
+   .catch(()=>setError('This EPUB page could not be turned. Please try again.'))
+   .finally(()=>{
+    epubTurningRef.current=false;
+    setEpubTurning(false);
+   });
  }
 
  function setReadingScale(value:number,anchor?:{clientX:number;clientY:number}){
@@ -1272,16 +1164,22 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     </div>
    </Document>:<div className="reader-loading">Opening your book…</div>}
    {pdfPagesWithoutText.has(page)&&<div className="pdf-text-unavailable" role="status">No selectable text on this page. Offline OCR for image-only pages is not currently supported.</div>}
-  </div>:<div className="epub-stage epub-horizontal" id="epub-view" ref={epubRef} onClick={handleReaderTap}>{!bookFile&&<div className="reader-loading">Opening your book…</div>}</div>}
+  </div>:<div className="epub-stage epub-horizontal" id="epub-view" ref={epubRef} onClick={handleReaderTap}>
+   {!bookFile&&<div className="reader-loading">Opening your book…</div>}
+  </div>}
+  {book.format==='EPUB'&&<div className="epub-page-tap-zones">
+   <button type="button" className="epub-tap-zone epub-tap-zone-prev" aria-label="Previous page by left edge tap" disabled={epubTurning||epubBounds.atStart} onClick={event=>{event.stopPropagation();turnEpub('prev')}}/>
+   <button type="button" className="epub-tap-zone epub-tap-zone-next" aria-label="Next page by right edge tap" disabled={epubTurning||epubBounds.atEnd} onClick={event=>{event.stopPropagation();turnEpub('next')}}/>
+  </div>}
   {readerBarsVisible&&<footer className="reader-bottom" onClick={event=>event.stopPropagation()} onTouchStart={event=>event.stopPropagation()} onTouchMove={event=>event.stopPropagation()} onTouchEnd={event=>event.stopPropagation()}>
    {book.format==='PDF'?<>
     {readerLayout==='pages'&&<button className="icon-button" disabled={page<=1} onClick={()=>turnPdfPage('prev')}><ChevronLeft/></button>}
     <span>Page <input aria-label="Page number" type="number" min="1" max={pages||undefined} value={pageInput} onChange={e=>setPageInput(e.target.value)} onBlur={()=>goToPage(pageInput)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();goToPage(pageInput);e.currentTarget.blur()}}}/> of {pages||'—'}</span>
     {readerLayout==='pages'&&<button className="icon-button" disabled={!!pages&&page>=pages} onClick={()=>turnPdfPage('next')}><ChevronRight/></button>}
    </>:<>
-     <button className="icon-button" aria-label="Previous page" disabled={epubBounds.atStart||epubProgress<=0.1} onClick={()=>turnEpub('prev')}><ChevronLeft/></button>
+     <button className="icon-button" aria-label="Previous page" disabled={epubTurning||epubBounds.atStart} onClick={()=>turnEpub('prev')}><ChevronLeft/></button>
      <span>{Math.round(epubProgress)}% read</span>
-     <button className="icon-button" aria-label="Next page" disabled={epubBounds.atEnd||epubProgress>=99.9} onClick={()=>turnEpub('next')}><ChevronRight/></button>
+     <button className="icon-button" aria-label="Next page" disabled={epubTurning||epubBounds.atEnd} onClick={()=>turnEpub('next')}><ChevronRight/></button>
    </>}
   </footer>}
   {showNote&&<div className="modal-backdrop" onClick={()=>setShowNote(false)}><div className="note-modal" onClick={e=>e.stopPropagation()}>
