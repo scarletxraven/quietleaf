@@ -635,6 +635,33 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     const selectionCaptureHandlers=new Map<Document,()=>void>();
     const keyHandlers=new Map<Document,(event:KeyboardEvent)=>void>();
     const wheelHandlers=new Map<Document,(event:WheelEvent)=>void>();
+    const disposers:Array<()=>void>=[];
+    // Swipe = exactly one page, through the same turnEpub() the buttons use.
+    const bindSwipe=(target:Document|HTMLElement,isSelecting:()=>boolean)=>{
+     let start:SwipeStart|null=null;
+     const down=(event:TouchEvent)=>{
+      start=event.touches.length===1?{x:event.touches[0].clientX,y:event.touches[0].clientY,startedAt:Date.now()}:null;
+     };
+     const up=(event:TouchEvent)=>{
+      const begun=start;
+      start=null;
+      if(!begun||event.changedTouches.length!==1||isSelecting())return;
+      if(Date.now()-lastEpubSwipeAtRef.current<350)return;
+      const direction=swipeDirection(begun,event.changedTouches[0].clientX,event.changedTouches[0].clientY);
+      if(!direction)return;
+      lastEpubSwipeAtRef.current=Date.now();
+      turnEpub(direction);
+     };
+     const cancel=()=>{start=null;};
+     target.addEventListener('touchstart',down as EventListener,{passive:true});
+     target.addEventListener('touchend',up as EventListener,{passive:true});
+     target.addEventListener('touchcancel',cancel,{passive:true});
+     disposers.push(()=>{
+      target.removeEventListener('touchstart',down as EventListener);
+      target.removeEventListener('touchend',up as EventListener);
+      target.removeEventListener('touchcancel',cancel);
+     });
+    };
     rendition.hooks.content.register((contents:any)=>{
      const contentDocument=contents.document as Document;
      const toggleControls=()=>{
@@ -663,8 +690,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      contentDocument.addEventListener('click',toggleControls);
      contentDocument.addEventListener('keydown',onKeyDown);
      contentDocument.addEventListener('wheel',onWheel,{passive:false});
-     contentDocument.documentElement.style.touchAction='pan-x pan-y';
-     if(contentDocument.body)contentDocument.body.style.touchAction='pan-x pan-y';
+     // The browser must not claim horizontal drags, or touchend never reads as a swipe.
+     contentDocument.documentElement.style.touchAction='pan-y';
+     if(contentDocument.body)contentDocument.body.style.touchAction='pan-y';
+     bindSwipe(contentDocument,()=>!!contentDocument.getSelection()?.toString().trim());
      const captureSelection=()=>{
       window.setTimeout(()=>{
        const selection=contentDocument.getSelection();
@@ -781,6 +810,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      scroller?.removeEventListener('scroll',onScrollSettled);
      scroller=found;
      scroller.addEventListener('scroll',onScrollSettled,{passive:true});
+     bindSwipe(found,()=>false);
      syncEdges();
     };
     const onLayoutChange=()=>{attachScroller();syncEdges();};
@@ -798,6 +828,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      rendition.off('selected',onSelected);
      rendition.off('relocated',onLayoutChange);
      rendition.off('rendered',onLayoutChange);
+     disposers.splice(0).forEach(dispose=>dispose());
      window.removeEventListener('keydown',onWindowKey);
      window.clearTimeout(snapTimer);
      scroller?.removeEventListener('scroll',onScrollSettled);
