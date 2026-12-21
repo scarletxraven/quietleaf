@@ -360,8 +360,9 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
 
  useEffect(()=>{
   let active=true;
-  const settingKey=book.format==='EPUB'?'epubLayout':'readerLayout';
-  const defaultLayout=book.format==='EPUB'?'pages':'scroll';
+  if(book.format==='EPUB')return;
+  const settingKey='readerLayout';
+  const defaultLayout='scroll' as const;
   db.setting<'scroll'|'pages'>(settingKey,defaultLayout).then(layout=>{
    if(active)setReaderLayout(layout);
   }).catch(()=>{
@@ -607,8 +608,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     const rendition=epubBook.renderTo(epubElement,{
      width:'100%',
      height:'100%',
-     flow:readerLayout==='scroll'?'scrolled-doc':'paginated',
-     spread:'none'
+     manager:'continuous',
+     flow:'paginated',
+     spread:'none',
+     snap:false
     });
     renditionRef.current=rendition;
     setEpubRenditionReady(true);
@@ -627,20 +630,12 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     }).catch(()=>{/* Reading remains available if location indexing fails. */});
     const contentDocuments:Document[]=[];
     const clickHandlers=new Map<Document,()=>void>();
-    const touchStarts=new Map<Document,{x:number;y:number;startedAt:number}>();
-    const pointerStarts=new Map<Document,{x:number;y:number;startedAt:number}>();
-    const touchStartHandlers=new Map<Document,(event:TouchEvent)=>void>();
-    const touchEndHandlers=new Map<Document,(event:TouchEvent)=>void>();
-    const touchMoveHandlers=new Map<Document,(event:TouchEvent)=>void>();
-    const touchCancelHandlers=new Map<Document,()=>void>();
-    const pointerStartHandlers=new Map<Document,(event:PointerEvent)=>void>();
-    const pointerEndHandlers=new Map<Document,(event:PointerEvent)=>void>();
-    const pointerCancelHandlers=new Map<Document,()=>void>();
     const selectionCaptureHandlers=new Map<Document,()=>void>();
+    const keyHandlers=new Map<Document,(event:KeyboardEvent)=>void>();
+    const wheelHandlers=new Map<Document,(event:WheelEvent)=>void>();
     rendition.hooks.content.register((contents:any)=>{
      const contentDocument=contents.document as Document;
      const toggleControls=()=>{
-      if(Date.now()-lastEpubSwipeAtRef.current<400)return;
       if(pendingSelectionRef.current){
        clearPendingSelection();
        return;
@@ -648,66 +643,24 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       if(contentDocument.getSelection()?.toString().trim())return;
       readingTapHandlerRef.current();
      };
-     const turnFromGesture=(start:SwipeStart,x:number,y:number)=>{
-      if(Date.now()-lastEpubSwipeAtRef.current<400)return;
-      if(contentDocument.getSelection()?.toString().trim()&&!pendingSelectionRef.current)return;
-      const direction=swipeDirection(start,x,y);
-      if(!direction)return;
-      lastEpubSwipeAtRef.current=Date.now();
-      turnEpub(direction);
+     // Horizontal reading: the page scrolls sideways natively (touch drag,
+     // trackpad, scrollbar). Add arrow keys and mouse-wheel support on top.
+     const onKeyDown=(event:KeyboardEvent)=>{
+      if(event.key==='ArrowRight'||event.key==='PageDown'){event.preventDefault();turnEpub('next');}
+      else if(event.key==='ArrowLeft'||event.key==='PageUp'){event.preventDefault();turnEpub('prev');}
      };
-     const onTouchStart=(event:TouchEvent)=>{
-      if(readerLayout!=='pages'||event.touches.length!==1){
-       touchStarts.delete(contentDocument);
-       return;
-      }
-      const touch=event.touches[0];
-      touchStarts.set(contentDocument,{x:touch.clientX,y:touch.clientY,startedAt:Date.now()});
+     const onWheel=(event:WheelEvent)=>{
+      if(Math.abs(event.deltaY)<=Math.abs(event.deltaX))return;
+      const scroller=(rendition as any).manager?.container as HTMLElement|undefined;
+      if(!scroller)return;
+      event.preventDefault();
+      scroller.scrollLeft+=event.deltaY;
      };
-     const onTouchMove=(event:TouchEvent)=>{
-      const start=touchStarts.get(contentDocument);
-      if(!start||readerLayout!=='pages'||event.touches.length!==1)return;
-      const touch=event.touches[0];
-      const dx=touch.clientX-start.x;
-      const dy=touch.clientY-start.y;
-      // Claim horizontal gestures inside the EPUB iframe so the browser does not
-      // consume the swipe as native navigation/scrolling before touchend.
-      if(Math.abs(dx)>8&&Math.abs(dx)>Math.abs(dy)*1.15&&event.cancelable)event.preventDefault();
-     };
-     const onTouchEnd=(event:TouchEvent)=>{
-      const start=touchStarts.get(contentDocument);
-      touchStarts.delete(contentDocument);
-      if(!start||readerLayout!=='pages'||event.changedTouches.length!==1)return;
-      const touch=event.changedTouches[0];
-      turnFromGesture(start,touch.clientX,touch.clientY);
-     };
-     const onTouchCancel=()=>touchStarts.delete(contentDocument);
-     const onPointerDown=(event:PointerEvent)=>{
-      if(readerLayout!=='pages'||event.pointerType!=='touch'){
-       pointerStarts.delete(contentDocument);
-       return;
-      }
-      pointerStarts.set(contentDocument,{x:event.clientX,y:event.clientY,startedAt:Date.now()});
-     };
-     const onPointerUp=(event:PointerEvent)=>{
-      const start=pointerStarts.get(contentDocument);
-      pointerStarts.delete(contentDocument);
-      if(!start||readerLayout!=='pages')return;
-      turnFromGesture(start,event.clientX,event.clientY);
-     };
-     const onPointerCancel=()=>pointerStarts.delete(contentDocument);
-     // Do not hide the reader chrome on touchmove: the same event is used to
-     // recognize horizontal page-turn swipes, and hiding here strands the bar.
      contentDocument.addEventListener('click',toggleControls);
-     contentDocument.documentElement.style.touchAction=readerLayout==='pages'?'pan-y':'auto';
-     if(contentDocument.body)contentDocument.body.style.touchAction=readerLayout==='pages'?'pan-y':'auto';
-     contentDocument.addEventListener('touchstart',onTouchStart,{passive:true});
-     contentDocument.addEventListener('touchmove',onTouchMove,{passive:false});
-     contentDocument.addEventListener('touchend',onTouchEnd,{passive:true});
-     contentDocument.addEventListener('touchcancel',onTouchCancel,{passive:true});
-     contentDocument.addEventListener('pointerdown',onPointerDown,{passive:true});
-     contentDocument.addEventListener('pointerup',onPointerUp,{passive:true});
-     contentDocument.addEventListener('pointercancel',onPointerCancel,{passive:true});
+     contentDocument.addEventListener('keydown',onKeyDown);
+     contentDocument.addEventListener('wheel',onWheel,{passive:false});
+     contentDocument.documentElement.style.touchAction='pan-x pan-y';
+     if(contentDocument.body)contentDocument.body.style.touchAction='pan-x pan-y';
      const captureSelection=()=>{
       window.setTimeout(()=>{
        const selection=contentDocument.getSelection();
@@ -723,13 +676,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      selectionCaptureHandlers.set(contentDocument,captureSelection);
      contentDocuments.push(contentDocument);
      clickHandlers.set(contentDocument,toggleControls);
-     touchStartHandlers.set(contentDocument,onTouchStart);
-     touchEndHandlers.set(contentDocument,onTouchEnd);
-     touchMoveHandlers.set(contentDocument,onTouchMove);
-     touchCancelHandlers.set(contentDocument,onTouchCancel);
-     pointerStartHandlers.set(contentDocument,onPointerDown);
-     pointerEndHandlers.set(contentDocument,onPointerUp);
-     pointerCancelHandlers.set(contentDocument,onPointerCancel);
+     keyHandlers.set(contentDocument,onKeyDown);
+     wheelHandlers.set(contentDocument,onWheel);
     });
     const onSelected=(epubCfi:string,contents:any)=>{
      if(!active||!epubCfi)return;
@@ -790,6 +738,13 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       progress
      });
     };
+    const onWindowKey=(event:KeyboardEvent)=>{
+     const target=event.target as HTMLElement|null;
+     if(target&&(target.tagName==='INPUT'||target.tagName==='TEXTAREA'||target.isContentEditable))return;
+     if(event.key==='ArrowRight'||event.key==='PageDown'){event.preventDefault();turnEpub('next');}
+     else if(event.key==='ArrowLeft'||event.key==='PageUp'){event.preventDefault();turnEpub('prev');}
+    };
+    window.addEventListener('keydown',onWindowKey);
     rendition.on('relocated',onRelocated);
     rendition.on('selected',onSelected);
     void rendition.display(progressRef.current.epubCfi||undefined).catch(()=>{
@@ -798,21 +753,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     cleanup=()=>{
      rendition.off('relocated',onRelocated);
      rendition.off('selected',onSelected);
+     window.removeEventListener('keydown',onWindowKey);
      contentDocuments.forEach(contentDocument=>{
-      const onTouchStart=touchStartHandlers.get(contentDocument);
-      if(onTouchStart)contentDocument.removeEventListener('touchstart',onTouchStart);
-      const onTouchMove=touchMoveHandlers.get(contentDocument);
-      if(onTouchMove)contentDocument.removeEventListener('touchmove',onTouchMove);
-      const onTouchEnd=touchEndHandlers.get(contentDocument);
-      if(onTouchEnd)contentDocument.removeEventListener('touchend',onTouchEnd);
-      const onTouchCancel=touchCancelHandlers.get(contentDocument);
-      if(onTouchCancel)contentDocument.removeEventListener('touchcancel',onTouchCancel);
-      const onPointerDown=pointerStartHandlers.get(contentDocument);
-      if(onPointerDown)contentDocument.removeEventListener('pointerdown',onPointerDown);
-      const onPointerUp=pointerEndHandlers.get(contentDocument);
-      if(onPointerUp)contentDocument.removeEventListener('pointerup',onPointerUp);
-      const onPointerCancel=pointerCancelHandlers.get(contentDocument);
-      if(onPointerCancel)contentDocument.removeEventListener('pointercancel',onPointerCancel);
       const captureSelection=selectionCaptureHandlers.get(contentDocument);
       if(captureSelection){
        contentDocument.removeEventListener('mouseup',captureSelection);
@@ -820,6 +762,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       }
       const toggleControls=clickHandlers.get(contentDocument);
       if(toggleControls)contentDocument.removeEventListener('click',toggleControls);
+      const onKeyDown=keyHandlers.get(contentDocument);
+      if(onKeyDown)contentDocument.removeEventListener('keydown',onKeyDown);
+      const onWheel=wheelHandlers.get(contentDocument);
+      if(onWheel)contentDocument.removeEventListener('wheel',onWheel);
      });
      rendition.destroy();
      renditionRef.current=null;
@@ -1186,10 +1132,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   {showSettings&&<div className="reader-settings">
    <div className="reader-setting-head"><strong>Reading settings</strong><button className="icon-button" onClick={()=>setShowSettings(false)}>×</button></div>
    <div className="theme-options">{(['light','dark','warm-dark','sepia','night'] as const).map(v=><button key={v} className={`theme-choice ${v} ${readerTheme===v?'selected':''}`} onClick={()=>{setReaderTheme(v);setReaderThemeLinked(false);void db.setSetting('readerTheme',v);void db.setSetting('readerThemeLinked',false)}} title={v==='warm-dark'?'Warm dark':v}>{readerTheme===v&&<Check size={14}/>}</button>)}</div>
-   <div className="layout-controls" aria-label="Reading layout">
-    <button className={readerLayout==='scroll'?'selected':''} onClick={()=>setLayout('scroll')}>{book.format==='EPUB'?'Continuous scroll':'Scroll'}</button>
-    <button className={readerLayout==='pages'?'selected':''} onClick={()=>setLayout('pages')}>{book.format==='EPUB'?'Page turn':'Page'}</button>
-   </div>
+   {book.format==="PDF"&&<div className="layout-controls" aria-label="Reading layout">
+    <button className={readerLayout==='scroll'?'selected':''} onClick={()=>setLayout('scroll')}>Scroll</button>
+    <button className={readerLayout==='pages'?'selected':''} onClick={()=>setLayout('pages')}>Page</button>
+   </div>}
    <div className="zoom-settings">
     <div className="zoom-settings-head"><strong>{book.format==='PDF'?'Page zoom':'Text size'}</strong><span>{book.format==='PDF'?`${zoom}%`:`${fontSize}px`}</span></div>
     <div className="zoom-settings-control">
@@ -1215,16 +1161,16 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     </div>
    </Document>:<div className="reader-loading">Opening your book…</div>}
    {pdfPagesWithoutText.has(page)&&<div className="pdf-text-unavailable" role="status">No selectable text on this page. Offline OCR for image-only pages is not currently supported.</div>}
-  </div>:<div className={`epub-stage ${readerLayout==='pages'?'epub-paginated':'epub-scrolled'}`} id="epub-view" ref={epubRef} onClick={handleReaderTap}>{!bookFile&&<div className="reader-loading">Opening your book…</div>}</div>}
+  </div>:<div className="epub-stage epub-horizontal" id="epub-view" ref={epubRef} onClick={handleReaderTap}>{!bookFile&&<div className="reader-loading">Opening your book…</div>}</div>}
   {readerBarsVisible&&<footer className="reader-bottom">
    {book.format==='PDF'?<>
     {readerLayout==='pages'&&<button className="icon-button" disabled={page<=1} onClick={()=>turnPdfPage('prev')}><ChevronLeft/></button>}
     <span>Page <input aria-label="Page number" type="number" min="1" max={pages||undefined} value={pageInput} onChange={e=>setPageInput(e.target.value)} onBlur={()=>goToPage(pageInput)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();goToPage(pageInput);e.currentTarget.blur()}}}/> of {pages||'—'}</span>
     {readerLayout==='pages'&&<button className="icon-button" disabled={!!pages&&page>=pages} onClick={()=>turnPdfPage('next')}><ChevronRight/></button>}
    </>:<>
-     {readerLayout==='pages'&&<button className="icon-button" aria-label="Previous page" disabled={epubProgress<=0.1} onClick={()=>turnEpub('prev')}><ChevronLeft/></button>}
+     <button className="icon-button" aria-label="Previous page" disabled={epubProgress<=0.1} onClick={()=>turnEpub('prev')}><ChevronLeft/></button>
      <span>{Math.round(epubProgress)}% read</span>
-     {readerLayout==='pages'&&<button className="icon-button" aria-label="Next page" disabled={epubProgress>=99.9} onClick={()=>turnEpub('next')}><ChevronRight/></button>}
+     <button className="icon-button" aria-label="Next page" disabled={epubProgress>=99.9} onClick={()=>turnEpub('next')}><ChevronRight/></button>
    </>}
   </footer>}
   {showNote&&<div className="modal-backdrop" onClick={()=>setShowNote(false)}><div className="note-modal" onClick={e=>e.stopPropagation()}>
