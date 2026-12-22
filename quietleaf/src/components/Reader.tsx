@@ -777,8 +777,11 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       readingTapHandlerRef.current();
      };
      let touchStart:{x:number;y:number;startedAt:number;moved:boolean}|null=null;
+     let touchTapTimer=0;
      const onTouchStart=(event:TouchEvent)=>{
       if(event.touches.length!==1){touchStart=null;return}
+      window.clearTimeout(touchTapTimer);
+      touchTapTimer=0;
       if(!epubPointerRef.current?.active)epubSuppressClickUntilRef.current=0;
       const touch=event.touches[0];
       touchStart={x:touch.clientX,y:touch.clientY,startedAt:Date.now(),moved:false};
@@ -795,6 +798,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       const activeGesture=epubPointerRef.current;
       const endedTouch=event.changedTouches[0];
       if(activeGesture?.active){
+       window.clearTimeout(touchTapTimer);
+       touchTapTimer=0;
        if(endedTouch)finishEpubPointerAt(endedTouch.clientX,endedTouch.clientY);
        else finishEpubPointerAt(activeGesture.currentX,activeGesture.currentY);
        setEpubTextSelection(contentDocument,true);
@@ -811,6 +816,14 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       if(elapsed>500)return;
       if(highlightModeRef.current||pendingSelectionRef.current){
        epubSuppressClickUntilRef.current=Date.now()+500;
+       if(highlightModeRef.current&&!pendingSelectionRef.current){
+        touchTapTimer=window.setTimeout(()=>{
+         touchTapTimer=0;
+         if(!active||!highlightModeRef.current||pendingSelectionRef.current||contentDocument.getSelection()?.toString().trim())return;
+         readingTapHandlerRef.current();
+        },180);
+        return;
+       }
        readingTapHandlerRef.current();
        return;
       }
@@ -820,6 +833,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      const onTouchCancel=(event:TouchEvent)=>{
       const activeGesture=epubPointerRef.current;
       const cancelledTouch=event.changedTouches[0];
+      window.clearTimeout(touchTapTimer);
+      touchTapTimer=0;
       if(activeGesture?.active){
        if(cancelledTouch)finishEpubPointerAt(cancelledTouch.clientX,cancelledTouch.clientY,true);
        else finishEpubPointerAt(activeGesture.currentX,activeGesture.currentY,true);
