@@ -36,6 +36,7 @@ type EpubPointerGesture={
  captureTarget:HTMLElement;
  allowExistingSelection:boolean;
  highlightModeStart:boolean;
+ edgeSwipe:boolean;
  startX:number;
  startY:number;
  currentX:number;
@@ -1357,7 +1358,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   contentDocument:Document,
   captureTarget:HTMLElement=contentDocument.documentElement,
   allowHighlightMode=false,
-  allowExistingSelection=false
+  allowExistingSelection=false,
+  edgeSwipe=false
  ){
   if((highlightModeRef.current&&!allowHighlightMode)||(event.pointerType==='mouse'&&event.button!==0)||epubTurningRef.current||(!allowExistingSelection&&contentDocument.getSelection()?.toString().trim()))return false;
   const target=event.target as Element|null;
@@ -1369,6 +1371,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    captureTarget,
    allowExistingSelection,
    highlightModeStart:allowHighlightMode&&highlightModeRef.current,
+   edgeSwipe,
    startX:event.clientX,
    startY:event.clientY,
    currentX:event.clientX,
@@ -1404,8 +1407,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   const dx=event.clientX-gesture.startX;
   const dy=event.clientY-gesture.startY;
   if(!gesture.active){
-   const threshold=gesture.highlightModeStart?55:6;
-   const verticalRatio=gesture.highlightModeStart?1.3:.8;
+   const threshold=gesture.edgeSwipe ? 6 : gesture.highlightModeStart ? 55 : 6;
+   const verticalRatio=gesture.edgeSwipe ? .8 : gesture.highlightModeStart ? 1.3 : .8;
    if(Math.abs(dx)<threshold||Math.abs(dx)<Math.abs(dy)*verticalRatio)return;
    const direction=dx<0?'next':'prev';
    if((direction==='prev'&&epubBoundsRef.current.atStart)||(direction==='next'&&epubBoundsRef.current.atEnd)){
@@ -1503,6 +1506,17 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    return;
   }
   void completeEpubTurn(gesture.direction,rendition,gesture.surface,gesture.progress,commit,getEpubDragTilt(gesture,gesture.surface));
+ }
+
+ function handleEpubEdgePointerDown(event:PointerEvent,captureTarget:HTMLElement){
+  if(event.pointerType!=='touch')return;
+  const contentDocument=getEpubPageContentDocument();
+  if(!contentDocument||!handleEpubPointerDown(event,contentDocument,captureTarget,true,true,true))return;
+  try{
+   captureTarget.setPointerCapture(event.pointerId);
+  }catch{
+   setSaveError('Swipe tracking could not capture this gesture. Please keep your finger near the reader edge.');
+  }
  }
 
  function setReadingScale(value:number,anchor?:{clientX:number;clientY:number}){
@@ -1721,6 +1735,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    {pdfPagesWithoutText.has(page)&&<div className="pdf-text-unavailable" role="status">No selectable text on this page. Offline OCR for image-only pages is not currently supported.</div>}
   </div>:<div className={`epub-stage epub-horizontal ${highlightMode?'epub-highlight-mode':''}`} id="epub-view" ref={epubRef} onClick={handleReaderTap}>
    {!bookFile&&<div className="reader-loading">Opening your book…</div>}
+   <div className="epub-swipe-zone epub-swipe-zone-left" aria-hidden="true" onPointerDown={event=>handleEpubEdgePointerDown(event.nativeEvent,event.currentTarget)}/>
+   <div className="epub-swipe-zone epub-swipe-zone-right" aria-hidden="true" onPointerDown={event=>handleEpubEdgePointerDown(event.nativeEvent,event.currentTarget)}/>
    <div className="epub-turn-layer" ref={epubTurnLayerRef}/>
   </div>}
   {readerBarsVisible&&<footer className="reader-bottom" onClick={event=>event.stopPropagation()} onTouchStart={event=>event.stopPropagation()} onTouchMove={event=>event.stopPropagation()} onTouchEnd={event=>event.stopPropagation()}>
