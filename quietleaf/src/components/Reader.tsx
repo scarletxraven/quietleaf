@@ -1698,15 +1698,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     <small className="zoom-hint">{book.format==='PDF'?'Pinch or double-tap the page to zoom.':'Double-tap the page to adjust text size.'}</small>
    </div>
   </div>}
-  {pendingSelection&&<div className="selection-toolbar" aria-label="Highlight selected passage">
-   <span>{highlightMode?'Choose a highlight color':'Highlight'}</span>
-   <div className="highlight-swatches">{highlightPalette.map(color=><button type="button" key={color.id} aria-label={`Highlight ${color.label}`} title={color.label} style={{'--highlight-color':color.color} as CSSProperties&{'--highlight-color':string}} onClick={()=>void saveHighlight(color.id,false)}/>)}</div>
-   <button type="button" className="selection-comment" onClick={()=>{setSelectedColor('yellow');setNoteKind('highlight');setNoteText('');setShowNote(true)}}><MessageSquare size={14}/> Add note</button>
-   <button type="button" className="selection-dismiss" aria-label="Cancel highlight" title="Cancel highlight" onClick={clearPendingSelection}><X size={15}/></button>
-  </div>}
-  {highlightMode&&!pendingSelection&&<div className="selection-toolbar highlight-prompt" role="status">
-   <span>Select text to highlight</span>
-   <button type="button" className="selection-dismiss" aria-label="Cancel highlight" title="Cancel highlight" onClick={toggleHighlightMode}><X size={15}/></button>
+  {(pendingSelection||highlightMode)&&<div className="selection-toolbar" role="toolbar" aria-label="Highlight tools">
+   <div className="highlight-swatches">{highlightPalette.map(color=><button type="button" key={color.id} aria-label={`Highlight ${color.label}`} title={color.label} disabled={!pendingSelection} style={{'--highlight-color':color.color} as CSSProperties&{'--highlight-color':string}} onClick={()=>void saveHighlight(color.id,false)}/>)}</div>
+   <button type="button" className="selection-comment" disabled={!pendingSelection} onClick={()=>{setSelectedColor('yellow');setNoteKind('highlight');setNoteText('');setShowNote(true)}}><MessageSquare size={14}/> Add note</button>
+   {pendingSelection&&<button type="button" className="selection-dismiss" aria-label="Cancel highlight" title="Cancel highlight" onClick={clearPendingSelection}><X size={15}/></button>}
   </div>}
   {saveError&&<div className="reader-save-warning" role="status">{saveError}</div>}
   {error?<div className="reader-error">{error}</div>:book.format==='PDF'?<div className={`pdf-stage ${readerLayout==='scroll'?'scroll-mode':'page-mode'}`} ref={pdfStageRef} onMouseUp={capturePdfSelection} onTouchEnd={capturePdfSelectionAfterTouch} onClick={handleReaderTap}>
