@@ -25,7 +25,7 @@
 
 .epub-swipe-zone {
   position: absolute;
-  z-index: 15;
+  z-index: 17;
   top: 0;
   bottom: 0;
   width: clamp(40px, 14vw, 56px);
@@ -33,6 +33,20 @@
   touch-action: none;
   user-select: none;
   -webkit-user-select: none;
+}
+
+.epub-tap-barrier {
+  position: absolute;
+  z-index: 16;
+  top: 0;
+  right: clamp(40px, 14vw, 56px);
+  bottom: 0;
+  left: clamp(40px, 14vw, 56px);
+  background: transparent;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 .epub-swipe-zone-left {
