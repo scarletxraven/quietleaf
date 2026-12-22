@@ -779,6 +779,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      let touchStart:{x:number;y:number;startedAt:number;moved:boolean}|null=null;
      const onTouchStart=(event:TouchEvent)=>{
       if(event.touches.length!==1){touchStart=null;return}
+      if(!epubPointerRef.current?.active)epubSuppressClickUntilRef.current=0;
       const touch=event.touches[0];
       touchStart={x:touch.clientX,y:touch.clientY,startedAt:Date.now(),moved:false};
      };
@@ -797,6 +798,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
        if(endedTouch)finishEpubPointerAt(endedTouch.clientX,endedTouch.clientY);
        else finishEpubPointerAt(activeGesture.currentX,activeGesture.currentY);
        setEpubTextSelection(contentDocument,true);
+       touchStart=null;
+       return;
       }
       const start=touchStart;
       touchStart=null;
@@ -1493,6 +1496,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
 
  function handleEpubEdgePointerDown(event:PointerEvent,captureTarget:HTMLElement){
   if(event.pointerType!=='touch')return;
+  if(!epubPointerRef.current?.active)epubSuppressClickUntilRef.current=0;
   const contentDocument=getEpubPageContentDocument();
   if(!contentDocument||!handleEpubPointerDown(event,contentDocument,captureTarget,true,true,true))return;
   try{

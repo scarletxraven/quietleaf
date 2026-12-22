@@ -279,7 +279,7 @@
 
 .selection-toolbar {
  position:fixed;
- z-index:120;
+ z-index:130;
  top:74px;
  left:50%;
  display:flex;
@@ -297,6 +297,9 @@
  box-shadow:0 5px 18px rgba(0,0,0,.13),inset 0 1px 0 rgba(255,255,255,.62);
  transform:translateX(-50%);
  font-size:11px;
+ pointer-events:auto;
+ touch-action:manipulation;
+ -webkit-tap-highlight-color:transparent;
 }
 
 .highlight-swatches {
@@ -306,12 +309,31 @@
 }
 
 .highlight-swatches button {
+ display:grid;
+ width:40px;
+ height:40px;
+ padding:0;
+ place-items:center;
+ border:0;
+ border-radius:50%;
+ background:transparent;
+ touch-action:manipulation;
+ -webkit-tap-highlight-color:transparent;
+}
+
+.highlight-swatches button::before {
  width:24px;
  height:24px;
  border:2px solid #fff;
  border-radius:50%;
  background:var(--highlight-color);
  box-shadow:0 0 0 1px #8887;
+ content:"";
+}
+
+.highlight-swatches button:focus-visible::before {
+ outline:2px solid currentColor;
+ outline-offset:3px;
 }
 
 .highlight-swatches button:disabled,
@@ -328,10 +350,12 @@
  gap:5px;
  color:inherit;
  font-size:11px;
+ touch-action:manipulation;
+ -webkit-tap-highlight-color:transparent;
 }
 
 .selection-comment {
- min-height:32px;
+ min-height:44px;
  padding:5px 10px;
  border:1px solid rgba(255,255,255,.56);
  border-radius:16px;
@@ -342,8 +366,8 @@
 }
 
 .selection-dismiss {
- min-width:30px;
- min-height:30px;
+ min-width:40px;
+ min-height:40px;
  padding:2px;
  border:1px solid rgba(255,255,255,.45);
  border-radius:50%;
@@ -438,12 +462,14 @@
   top:calc(60px + env(safe-area-inset-top,0px));
   left:calc(50% + (env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px))/2);
   max-width:calc(100% - 24px - env(safe-area-inset-left,0px) - env(safe-area-inset-right,0px));
-  gap:6px;
-  padding:7px
+  gap:4px;
+  padding:4px
  }
  .reader-shell>.selection-toolbar {top:calc(60px + env(safe-area-inset-top,0px))}
- .highlight-swatches {gap:4px}
- .highlight-swatches button {width:19px;height:19px}
+ .highlight-swatches {gap:2px}
+ .highlight-swatches button {width:44px;height:44px}
+ .selection-comment {padding:5px 7px}
+ .selection-dismiss {min-width:44px;min-height:44px}
 }
 
 /* Single-page PDF mode: center the complete page in the reading viewport. */
