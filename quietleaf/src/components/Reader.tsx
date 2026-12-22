@@ -264,6 +264,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const pdfStageRef=useRef<HTMLDivElement>(null);
  const pdfZoomLayerRef=useRef<HTMLDivElement>(null);
  const renditionRef=useRef<any>(null);
+ const epubContentsRef=useRef(new WeakMap<Document,any>());
  const epubLocationsRef=useRef<any>(null);
  const selectedTextRef=useRef<Selection|null>(null);
  const pendingSelectionRef=useRef<PendingSelection|null>(null);
@@ -784,6 +785,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     epubElement.ownerDocument.addEventListener('mouseup',documentMouseUp);
     rendition.hooks.content.register((contents:any)=>{
      const contentDocument=contents.document as Document;
+     epubContentsRef.current.set(contentDocument,contents);
      const onTouchEnd=(event:TouchEvent)=>{
       const activeGesture=epubPointerRef.current;
       const endedTouch=event.changedTouches[0];
@@ -1577,12 +1579,49 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   onClose();
  }
 
+ function captureCurrentEpubSelection(){
+  if(book.format!=='EPUB')return null;
+  const views=(renditionRef.current?.manager?.views?.all?.()||[]) as any[];
+  for(const view of views){
+   const contentDocument=view.iframe?.contentDocument as Document|null|undefined;
+   const selection=contentDocument?.getSelection();
+   if(!contentDocument||!selection||selection.isCollapsed||!selection.toString().trim())continue;
+   const contents=epubContentsRef.current.get(contentDocument);
+   if(!contents)continue;
+   try{
+    const epubCfi=contents.cfiFromRange(selection.getRangeAt(0));
+    if(!epubCfi)continue;
+    const pending:PendingSelection={
+     label:selection.toString().trim(),
+     position:progressRef.current.position||pageRef.current||1,
+     epubCfi
+    };
+    selectedTextRef.current=selection;
+    pendingSelectionRef.current=pending;
+    setPendingSelection(pending);
+    setControls(true);
+    setShowSettings(false);
+    return pending;
+   }catch{
+    setSaveError('The selected EPUB passage could not be located. Please select it again.');
+    return null;
+   }
+  }
+  return null;
+ }
+
+ function captureSelectionBeforeToolbarAction(){
+  if(!pendingSelectionRef.current)captureCurrentEpubSelection();
+ }
+
  function handleHighlightColorPick(color:HighlightColor){
   setSelectedColor(color);
-  const selection=pendingSelectionRef.current;
+  const selection=pendingSelectionRef.current||captureCurrentEpubSelection();
   if(selection){
    queuedHighlightColorRef.current=null;
+   queuedHighlightNoteRef.current=false;
    setPreselectedHighlightColor(null);
+   setWaitingForHighlightNote(false);
    void saveHighlight(color,false,selection);
    return;
   }
@@ -1591,7 +1630,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  }
 
  function handleHighlightNoteClick(){
-  if(pendingSelectionRef.current){
+  if(pendingSelectionRef.current||captureCurrentEpubSelection()){
    queuedHighlightNoteRef.current=false;
    setWaitingForHighlightNote(false);
    setNoteKind('highlight');
@@ -1733,8 +1772,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    </div>
   </div>}
   {(pendingSelection||highlightMode)&&<div className="selection-toolbar" role="toolbar" aria-label="Highlight tools">
-   <div className="highlight-swatches">{highlightPalette.map(color=><button type="button" key={color.id} aria-label={`Highlight ${color.label}`} aria-pressed={preselectedHighlightColor===color.id} title={color.label} style={{'--highlight-color':color.color} as CSSProperties&{'--highlight-color':string}} onClick={()=>handleHighlightColorPick(color.id)}/>)}</div>
-   <button type="button" className="selection-comment" aria-pressed={waitingForHighlightNote} onClick={handleHighlightNoteClick}><MessageSquare size={14}/> Add note</button>
+   <div className="highlight-swatches">{highlightPalette.map(color=><button type="button" key={color.id} aria-label={`Highlight ${color.label}`} aria-pressed={preselectedHighlightColor===color.id} title={color.label} style={{'--highlight-color':color.color} as CSSProperties&{'--highlight-color':string}} onPointerDown={captureSelectionBeforeToolbarAction} onTouchStart={captureSelectionBeforeToolbarAction} onClick={()=>handleHighlightColorPick(color.id)}/>)}</div>
+   <button type="button" className="selection-comment" aria-pressed={waitingForHighlightNote} onPointerDown={captureSelectionBeforeToolbarAction} onTouchStart={captureSelectionBeforeToolbarAction} onClick={handleHighlightNoteClick}><MessageSquare size={14}/> Add note</button>
    {pendingSelection&&<button type="button" className="selection-dismiss" aria-label="Cancel highlight" title="Cancel highlight" onClick={clearPendingSelection}><X size={15}/></button>}
   </div>}
   {saveError&&<div className="reader-save-warning" role="status">{saveError}</div>}
