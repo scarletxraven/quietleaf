@@ -769,11 +769,11 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      const contentDocument=contents.document as Document;
      const toggleControls=()=>{
       if(Date.now()<epubSuppressClickUntilRef.current)return;
+      if(contentDocument.getSelection()?.toString().trim())return;
       if(highlightModeRef.current||pendingSelectionRef.current){
        readingTapHandlerRef.current();
        return;
       }
-      if(contentDocument.getSelection()?.toString().trim())return;
       readingTapHandlerRef.current();
      };
      let touchStart:{x:number;y:number;startedAt:number;moved:boolean}|null=null;
@@ -785,7 +785,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      const onTouchMove=(event:TouchEvent)=>{
       if(!touchStart||event.touches.length!==1){touchStart=null;return}
       const touch=event.touches[0];
-      if(Math.hypot(touch.clientX-touchStart.x,touch.clientY-touchStart.y)>8)touchStart.moved=true;
+      if(Math.hypot(touch.clientX-touchStart.x,touch.clientY-touchStart.y)>8){
+       touchStart.moved=true;
+       if(highlightModeRef.current)epubSuppressClickUntilRef.current=Date.now()+500;
+      }
      };
      const onTouchEnd=(event:TouchEvent)=>{
       const activeGesture=epubPointerRef.current;
@@ -799,42 +802,21 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       touchStart=null;
       if(!start||event.changedTouches.length!==1)return;
       const elapsed=Date.now()-start.startedAt;
-      const dx=endedTouch.clientX-start.x;
-      const dy=endedTouch.clientY-start.y;
       const selectedText=contentDocument.getSelection()?.toString().trim();
-      if(start.moved){
-       if(highlightModeRef.current&&!selectedText&&elapsed<=800&&Math.abs(dx)>=55&&Math.abs(dx)>Math.abs(dy)*1.3){
-        const direction=dx<0?'next':'prev';
-        window.setTimeout(()=>{
-         if(highlightModeRef.current&&!contentDocument.getSelection()?.toString().trim())turnEpub(direction);
-        },50);
-       }
-       return;
-      }
+      if(selectedText)return;
+      if(start.moved)return;
       if(elapsed>500)return;
       if(highlightModeRef.current||pendingSelectionRef.current){
        epubSuppressClickUntilRef.current=Date.now()+500;
        readingTapHandlerRef.current();
        return;
       }
-      if(selectedText)return;
       epubSuppressClickUntilRef.current=Date.now()+500;
       readingTapHandlerRef.current();
      };
      const onTouchCancel=(event:TouchEvent)=>{
       const activeGesture=epubPointerRef.current;
       const cancelledTouch=event.changedTouches[0];
-      const start=touchStart;
-      if(start&&cancelledTouch&&highlightModeRef.current&&!contentDocument.getSelection()?.toString().trim()){
-       const dx=cancelledTouch.clientX-start.x;
-       const dy=cancelledTouch.clientY-start.y;
-       if(Date.now()-start.startedAt<=800&&Math.abs(dx)>=55&&Math.abs(dx)>Math.abs(dy)*1.3){
-        const direction=dx<0?'next':'prev';
-        window.setTimeout(()=>{
-         if(highlightModeRef.current&&!contentDocument.getSelection()?.toString().trim())turnEpub(direction);
-        },50);
-       }
-      }
       if(activeGesture?.active){
        if(cancelledTouch)finishEpubPointerAt(cancelledTouch.clientX,cancelledTouch.clientY,true);
        else finishEpubPointerAt(activeGesture.currentX,activeGesture.currentY,true);
@@ -1406,6 +1388,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   gesture.currentY=event.clientY;
   const dx=event.clientX-gesture.startX;
   const dy=event.clientY-gesture.startY;
+  if(gesture.highlightModeStart&&Math.hypot(dx,dy)>8)epubSuppressClickUntilRef.current=Date.now()+500;
   if(!gesture.active){
    const threshold=gesture.edgeSwipe ? 6 : gesture.highlightModeStart ? 55 : 6;
    const verticalRatio=gesture.edgeSwipe ? .8 : gesture.highlightModeStart ? 1.3 : .8;
