@@ -252,6 +252,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const [notes,setNotes]=useState<Note[]>([]);
  const [pendingSelection,setPendingSelection]=useState<PendingSelection|null>(null);
  const [selectedColor,setSelectedColor]=useState<HighlightColor>('yellow');
+ const [preselectedHighlightColor,setPreselectedHighlightColor]=useState<HighlightColor|null>(null);
+ const [waitingForHighlightNote,setWaitingForHighlightNote]=useState(false);
  const [highlightMode,setHighlightMode]=useState(false);
  const highlightModeRef=useRef(highlightMode);
  highlightModeRef.current=highlightMode;
@@ -265,6 +267,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const epubLocationsRef=useRef<any>(null);
  const selectedTextRef=useRef<Selection|null>(null);
  const pendingSelectionRef=useRef<PendingSelection|null>(null);
+ const queuedHighlightColorRef=useRef<HighlightColor|null>(null);
+ const queuedHighlightNoteRef=useRef(false);
  const progressRef=useRef<ReadingProgress>({
   bookId:book.id,
   progress:book.progress,
@@ -377,6 +381,19 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   };
   pendingSelectionRef.current=pending;
   setPendingSelection(pending);
+  if(queuedHighlightNoteRef.current){
+   queuedHighlightNoteRef.current=false;
+   setWaitingForHighlightNote(false);
+   setNoteKind('highlight');
+   setNoteText('');
+   setShowNote(true);
+  }else if(queuedHighlightColorRef.current){
+   const color=queuedHighlightColorRef.current;
+   queuedHighlightColorRef.current=null;
+   setPreselectedHighlightColor(null);
+   void saveHighlight(color,false,pending);
+   return;
+  }
   setControls(true);
  }
 
@@ -856,6 +873,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      const contentDocument=contents.document as Document;
      const selection=contentDocument.getSelection();
      if(!selection||selection.isCollapsed||!selection.toString().trim())return;
+     if(pendingSelectionRef.current?.epubCfi===epubCfi)return;
      selectedTextRef.current=selection;
      const pending={
       label:selection.toString().trim(),
@@ -864,6 +882,19 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      };
      pendingSelectionRef.current=pending;
      setPendingSelection(pending);
+     if(queuedHighlightNoteRef.current){
+      queuedHighlightNoteRef.current=false;
+      setWaitingForHighlightNote(false);
+      setNoteKind('highlight');
+      setNoteText('');
+      setShowNote(true);
+     }else if(queuedHighlightColorRef.current){
+      const color=queuedHighlightColorRef.current;
+      queuedHighlightColorRef.current=null;
+      setPreselectedHighlightColor(null);
+      void saveHighlight(color,false,pending);
+      return;
+     }
      setControls(true);
      setShowSettings(false);
     };
@@ -1168,6 +1199,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  function clearPendingSelection(){
   pendingSelectionRef.current=null;
   setPendingSelection(null);
+  queuedHighlightColorRef.current=null;
+  queuedHighlightNoteRef.current=false;
+  setPreselectedHighlightColor(null);
+  setWaitingForHighlightNote(false);
   highlightModeRef.current=false;
   setHighlightMode(false);
   selectedTextRef.current?.removeAllRanges();
@@ -1179,6 +1214,10 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    clearPendingSelection();
    return;
   }
+  queuedHighlightColorRef.current=null;
+  queuedHighlightNoteRef.current=false;
+  setPreselectedHighlightColor(null);
+  setWaitingForHighlightNote(false);
   highlightModeRef.current=true;
   setHighlightMode(true);
   setControls(true);
@@ -1538,9 +1577,40 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   onClose();
  }
 
- async function saveHighlight(color:HighlightColor,withComment:boolean){
-  if(!pendingSelection)return;
-  if(book.format==='EPUB'&&!pendingSelection.epubCfi){
+ function handleHighlightColorPick(color:HighlightColor){
+  setSelectedColor(color);
+  const selection=pendingSelectionRef.current;
+  if(selection){
+   queuedHighlightColorRef.current=null;
+   setPreselectedHighlightColor(null);
+   void saveHighlight(color,false,selection);
+   return;
+  }
+  queuedHighlightColorRef.current=color;
+  setPreselectedHighlightColor(color);
+ }
+
+ function handleHighlightNoteClick(){
+  if(pendingSelectionRef.current){
+   queuedHighlightNoteRef.current=false;
+   setWaitingForHighlightNote(false);
+   setNoteKind('highlight');
+   setNoteText('');
+   setShowNote(true);
+   return;
+  }
+  const shouldWait=!queuedHighlightNoteRef.current;
+  queuedHighlightNoteRef.current=shouldWait;
+  setWaitingForHighlightNote(shouldWait);
+  if(shouldWait){
+   setNoteKind('highlight');
+   setNoteText('');
+  }
+ }
+
+ async function saveHighlight(color:HighlightColor,withComment:boolean,selection=pendingSelection){
+  if(!selection)return;
+  if(book.format==='EPUB'&&!selection.epubCfi){
    setSaveError('The selected EPUB passage could not be located. Please select it again.');
    return;
   }
@@ -1548,23 +1618,29 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    id:crypto.randomUUID(),
    bookId:book.id,
    kind:'highlight',
-   label:pendingSelection.label,
+   label:selection.label,
    text:withComment?noteText.trim():'',
-   position:pendingSelection.position,
+   position:selection.position,
    color,
    scope:'page',
-   startOffset:pendingSelection.startOffset,
-   endOffset:pendingSelection.endOffset,
-   epubCfi:pendingSelection.epubCfi||null,
+   startOffset:selection.startOffset,
+   endOffset:selection.endOffset,
+   epubCfi:selection.epubCfi||null,
    createdAt:Date.now()
   };
   try{
    await db.putNote(note);
    setNotes(current=>[...current,note]);
-   pendingSelectionRef.current=null;
-   setPendingSelection(null);
-   highlightModeRef.current=false;
-   setHighlightMode(false);
+   if(pendingSelectionRef.current===selection){
+    pendingSelectionRef.current=null;
+    setPendingSelection(null);
+    highlightModeRef.current=false;
+    setHighlightMode(false);
+   }
+   queuedHighlightColorRef.current=null;
+   queuedHighlightNoteRef.current=false;
+   setPreselectedHighlightColor(null);
+   setWaitingForHighlightNote(false);
    setNoteText('');
    setShowNote(false);
    setSaveError('');
@@ -1657,8 +1733,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    </div>
   </div>}
   {(pendingSelection||highlightMode)&&<div className="selection-toolbar" role="toolbar" aria-label="Highlight tools">
-   <div className="highlight-swatches">{highlightPalette.map(color=><button type="button" key={color.id} aria-label={`Highlight ${color.label}`} title={color.label} disabled={!pendingSelection} style={{'--highlight-color':color.color} as CSSProperties&{'--highlight-color':string}} onClick={()=>void saveHighlight(color.id,false)}/>)}</div>
-   <button type="button" className="selection-comment" disabled={!pendingSelection} onClick={()=>{setSelectedColor('yellow');setNoteKind('highlight');setNoteText('');setShowNote(true)}}><MessageSquare size={14}/> Add note</button>
+   <div className="highlight-swatches">{highlightPalette.map(color=><button type="button" key={color.id} aria-label={`Highlight ${color.label}`} aria-pressed={preselectedHighlightColor===color.id} title={color.label} style={{'--highlight-color':color.color} as CSSProperties&{'--highlight-color':string}} onClick={()=>handleHighlightColorPick(color.id)}/>)}</div>
+   <button type="button" className="selection-comment" aria-pressed={waitingForHighlightNote} onClick={handleHighlightNoteClick}><MessageSquare size={14}/> Add note</button>
    {pendingSelection&&<button type="button" className="selection-dismiss" aria-label="Cancel highlight" title="Cancel highlight" onClick={clearPendingSelection}><X size={15}/></button>}
   </div>}
   {saveError&&<div className="reader-save-warning" role="status">{saveError}</div>}
