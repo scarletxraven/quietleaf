@@ -1,5 +1,5 @@
 import {useCallback,useEffect,useLayoutEffect,useRef,useState,type CSSProperties,type MouseEvent as ReactMouseEvent} from 'react';
-import {Bookmark,ChevronLeft,ChevronRight,Minus,Plus,Settings,Check,StickyNote,MessageSquare,X} from 'lucide-react';
+import {Bookmark,ChevronLeft,ChevronRight,Minus,Plus,Settings,Check,StickyNote,MessageSquare,PenLine,X} from 'lucide-react';
 import {Document,Page,pdfjs} from 'react-pdf';
 import 'react-pdf/dist/Page/AnnotationLayer.css';
 import 'react-pdf/dist/Page/TextLayer.css';
@@ -31,9 +31,15 @@ type SwipeStart={x:number;y:number;startedAt:number};
 type EpubLocationRef={sectionIndex:number;page:number;total:number};
 type EpubPointerGesture={
  pointerId:number;
+ pointerType:string;
+ contentDocument:Document;
+ captureTarget:HTMLElement;
+ allowExistingSelection:boolean;
+ highlightModeStart:boolean;
  startX:number;
  startY:number;
  currentX:number;
+ currentY:number;
  startedAt:number;
  direction:EpubTurnDirection|null;
  active:boolean;
@@ -44,9 +50,47 @@ type EpubPointerGesture={
  progress:number;
  surface:EpubTurnSurface|null;
 };
+type EpubSelectionStyle={
+ rootUserSelect:string;
+ rootWebkitUserSelect:string;
+ bodyUserSelect:string;
+ bodyWebkitUserSelect:string;
+};
 
 type HighlightRegistry={set:(name:string,value:unknown)=>void;delete:(name:string)=>boolean};
 type HighlightConstructor=new(...ranges:Range[])=>unknown;
+const epubSelectionStyles=new WeakMap<Document,EpubSelectionStyle>();
+
+function setEpubTextSelection(contentDocument:Document,enabled:boolean){
+ const root=contentDocument.documentElement;
+ const body=contentDocument.body;
+ if(!enabled){
+  if(!epubSelectionStyles.has(contentDocument)){
+   epubSelectionStyles.set(contentDocument,{
+    rootUserSelect:root.style.userSelect,
+    rootWebkitUserSelect:root.style.getPropertyValue('-webkit-user-select'),
+    bodyUserSelect:body?.style.userSelect||'',
+    bodyWebkitUserSelect:body?.style.getPropertyValue('-webkit-user-select')||''
+   });
+  }
+  root.style.userSelect='none';
+  root.style.setProperty('-webkit-user-select','none');
+  if(body){
+   body.style.userSelect='none';
+   body.style.setProperty('-webkit-user-select','none');
+  }
+  return;
+ }
+ const previous=epubSelectionStyles.get(contentDocument);
+ if(!previous)return;
+ root.style.userSelect=previous.rootUserSelect;
+ root.style.setProperty('-webkit-user-select',previous.rootWebkitUserSelect);
+ if(body){
+  body.style.userSelect=previous.bodyUserSelect;
+  body.style.setProperty('-webkit-user-select',previous.bodyWebkitUserSelect);
+ }
+ epubSelectionStyles.delete(contentDocument);
+}
 
 function textOffset(root:HTMLElement,node:Node,offset:number){
  if(!root.contains(node))return null;
@@ -206,6 +250,9 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  const [notes,setNotes]=useState<Note[]>([]);
  const [pendingSelection,setPendingSelection]=useState<PendingSelection|null>(null);
  const [selectedColor,setSelectedColor]=useState<HighlightColor>('yellow');
+ const [highlightMode,setHighlightMode]=useState(false);
+ const highlightModeRef=useRef(highlightMode);
+ highlightModeRef.current=highlightMode;
  const [error,setError]=useState('');
  const [saveError,setSaveError]=useState('');
  const epubRef=useRef<HTMLDivElement>(null);
@@ -321,12 +368,14 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   const endOffset=pdfTextOffset(textLayer,range,false);
   if(startOffset===null||endOffset===null||endOffset<=startOffset)return;
   selectedTextRef.current=selection;
-  setPendingSelection({
+  const pending={
    label:selection.toString().trim(),
    position:Number(wrapper.dataset.page)||page,
    startOffset,
    endOffset
-  });
+  };
+  pendingSelectionRef.current=pending;
+  setPendingSelection(pending);
   setControls(true);
  }
 
@@ -682,28 +731,48 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     }).catch(()=>{/* Reading remains available if location indexing fails. */});
     const contentDocuments:Document[]=[];
     const clickHandlers=new Map<Document,(event:MouseEvent)=>void>();
-    const touchTapHandlers=new Map<Document,{start:(event:TouchEvent)=>void;move:(event:TouchEvent)=>void;end:(event:TouchEvent)=>void}>();
+    const touchTapHandlers=new Map<Document,{start:(event:TouchEvent)=>void;move:(event:TouchEvent)=>void;end:(event:TouchEvent)=>void;cancel:(event:TouchEvent)=>void}>();
     const selectionCaptureHandlers=new Map<Document,()=>void>();
     const keyHandlers=new Map<Document,(event:KeyboardEvent)=>void>();
     const wheelHandlers=new Map<Document,(event:WheelEvent)=>void>();
-    const pointerHandlers=new Map<Document,{down:(event:PointerEvent)=>void;move:(event:PointerEvent)=>void;up:(event:PointerEvent)=>void;cancel:(event:PointerEvent)=>void}>();
+    const pointerHandlers=new Map<Document,{down:(event:PointerEvent)=>void;move:(event:PointerEvent)=>void;up:(event:PointerEvent)=>void;cancel:(event:PointerEvent)=>void;mouseUp:(event:MouseEvent)=>void}>();
+    const stagePointerDown=(event:PointerEvent)=>{
+     if(event.pointerType!=='mouse')return;
+     const contentDocument=getEpubPageContentDocument();
+     if(!contentDocument)return;
+     if(handleEpubPointerDown(event,contentDocument,epubElement.ownerDocument.documentElement,highlightModeRef.current,highlightModeRef.current)){
+      setEpubTextSelection(contentDocument,false);
+     }
+    };
+    const documentPointerMove=(event:PointerEvent)=>handleEpubPointerMove(event);
+    const documentPointerUp=(event:PointerEvent)=>{
+     const gesture=epubPointerRef.current;
+     handleEpubPointerUp(event);
+     if(gesture)setEpubTextSelection(gesture.contentDocument,true);
+    };
+    const documentPointerCancel=(event:PointerEvent)=>{
+     const gesture=epubPointerRef.current;
+     handleEpubPointerCancel(event);
+     if(gesture)setEpubTextSelection(gesture.contentDocument,true);
+    };
+    const documentMouseUp=(event:MouseEvent)=>{
+     const gesture=epubPointerRef.current;
+     if(gesture?.pointerType==='mouse'&&gesture.active)finishEpubPointerAt(event.clientX,event.clientY);
+    };
+    epubElement.addEventListener('pointerdown',stagePointerDown);
+    epubElement.ownerDocument.addEventListener('pointermove',documentPointerMove,{passive:false});
+    epubElement.ownerDocument.addEventListener('pointerup',documentPointerUp);
+    epubElement.ownerDocument.addEventListener('pointercancel',documentPointerCancel);
+    epubElement.ownerDocument.addEventListener('mouseup',documentMouseUp);
     rendition.hooks.content.register((contents:any)=>{
      const contentDocument=contents.document as Document;
-     const toggleControls=(event:MouseEvent)=>{
+     const toggleControls=()=>{
       if(Date.now()<epubSuppressClickUntilRef.current)return;
-      if(pendingSelectionRef.current){
-       clearPendingSelection();
+      if(highlightModeRef.current||pendingSelectionRef.current){
+       readingTapHandlerRef.current();
        return;
       }
       if(contentDocument.getSelection()?.toString().trim())return;
-      const frame=contentDocument.defaultView?.frameElement as HTMLIFrameElement|null;
-      const stage=epubRef.current;
-      if(frame&&stage){
-       const stageRect=stage.getBoundingClientRect();
-       const pointX=frame.getBoundingClientRect().left+event.clientX-stageRect.left;
-       if(pointX<stageRect.width/3){turnEpub('prev',true);return}
-       if(pointX>stageRect.width*2/3){turnEpub('next',true);return}
-      }
       readingTapHandlerRef.current();
      };
      let touchStart:{x:number;y:number;startedAt:number;moved:boolean}|null=null;
@@ -718,25 +787,59 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       if(Math.hypot(touch.clientX-touchStart.x,touch.clientY-touchStart.y)>8)touchStart.moved=true;
      };
      const onTouchEnd=(event:TouchEvent)=>{
+      const activeGesture=epubPointerRef.current;
+      const endedTouch=event.changedTouches[0];
+      if(activeGesture?.active){
+       if(endedTouch)finishEpubPointerAt(endedTouch.clientX,endedTouch.clientY);
+       else finishEpubPointerAt(activeGesture.currentX,activeGesture.currentY);
+       setEpubTextSelection(contentDocument,true);
+      }
       const start=touchStart;
       touchStart=null;
-      if(!start||start.moved||Date.now()-start.startedAt>500||event.changedTouches.length!==1)return;
-      if(contentDocument.getSelection()?.toString().trim())return;
-      const touch=event.changedTouches[0];
-      epubSuppressClickUntilRef.current=Date.now()+500;
-      if(pendingSelectionRef.current){
-       clearPendingSelection();
+      if(!start||event.changedTouches.length!==1)return;
+      const elapsed=Date.now()-start.startedAt;
+      const dx=endedTouch.clientX-start.x;
+      const dy=endedTouch.clientY-start.y;
+      const selectedText=contentDocument.getSelection()?.toString().trim();
+      if(start.moved){
+       if(highlightModeRef.current&&!selectedText&&elapsed<=800&&Math.abs(dx)>=55&&Math.abs(dx)>Math.abs(dy)*1.3){
+        const direction=dx<0?'next':'prev';
+        window.setTimeout(()=>{
+         if(highlightModeRef.current&&!contentDocument.getSelection()?.toString().trim())turnEpub(direction);
+        },50);
+       }
        return;
       }
-      const frame=contentDocument.defaultView?.frameElement as HTMLIFrameElement|null;
-      const stage=epubRef.current;
-      if(frame&&stage){
-       const stageRect=stage.getBoundingClientRect();
-       const pointX=frame.getBoundingClientRect().left+touch.clientX-stageRect.left;
-       if(pointX<stageRect.width/3){turnEpub('prev',true);return}
-       if(pointX>stageRect.width*2/3){turnEpub('next',true);return}
+      if(elapsed>500)return;
+      if(highlightModeRef.current||pendingSelectionRef.current){
+       epubSuppressClickUntilRef.current=Date.now()+500;
+       readingTapHandlerRef.current();
+       return;
       }
+      if(selectedText)return;
+      epubSuppressClickUntilRef.current=Date.now()+500;
       readingTapHandlerRef.current();
+     };
+     const onTouchCancel=(event:TouchEvent)=>{
+      const activeGesture=epubPointerRef.current;
+      const cancelledTouch=event.changedTouches[0];
+      const start=touchStart;
+      if(start&&cancelledTouch&&highlightModeRef.current&&!contentDocument.getSelection()?.toString().trim()){
+       const dx=cancelledTouch.clientX-start.x;
+       const dy=cancelledTouch.clientY-start.y;
+       if(Date.now()-start.startedAt<=800&&Math.abs(dx)>=55&&Math.abs(dx)>Math.abs(dy)*1.3){
+        const direction=dx<0?'next':'prev';
+        window.setTimeout(()=>{
+         if(highlightModeRef.current&&!contentDocument.getSelection()?.toString().trim())turnEpub(direction);
+        },50);
+       }
+      }
+      if(activeGesture?.active){
+       if(cancelledTouch)finishEpubPointerAt(cancelledTouch.clientX,cancelledTouch.clientY,true);
+       else finishEpubPointerAt(activeGesture.currentX,activeGesture.currentY,true);
+       setEpubTextSelection(contentDocument,true);
+      }
+      touchStart=null;
      };
      // Keep keyboard page navigation available inside EPUB content.
      const onKeyDown=(event:KeyboardEvent)=>{
@@ -749,27 +852,47 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       event.preventDefault();
       turnEpub(delta>0?'next':'prev');
      };
-     const onPointerDown=(event:PointerEvent)=>handleEpubPointerDown(event,contentDocument);
-     const onPointerMove=(event:PointerEvent)=>handleEpubPointerMove(event,contentDocument);
-     const onPointerUp=(event:PointerEvent)=>handleEpubPointerUp(event);
-     const onPointerCancel=(event:PointerEvent)=>handleEpubPointerCancel(event);
+     const onPointerDown=(event:PointerEvent)=>{
+      const allowHighlightMode=highlightModeRef.current&&event.pointerType==='mouse';
+      if(handleEpubPointerDown(event,contentDocument,contentDocument.documentElement,allowHighlightMode)&&!highlightModeRef.current){
+       setEpubTextSelection(contentDocument,false);
+      }
+     };
+     const onPointerMove=(event:PointerEvent)=>handleEpubPointerMove(event);
+     const onPointerUp=(event:PointerEvent)=>{
+      handleEpubPointerUp(event);
+      setEpubTextSelection(contentDocument,true);
+     };
+     const onPointerCancel=(event:PointerEvent)=>{
+      handleEpubPointerCancel(event);
+      setEpubTextSelection(contentDocument,true);
+     };
+     const onMouseUp=(event:MouseEvent)=>{
+      const gesture=epubPointerRef.current;
+      if(gesture?.pointerType==='mouse'&&gesture.active)finishEpubPointerAt(event.clientX,event.clientY);
+      setEpubTextSelection(contentDocument,true);
+     };
      contentDocument.addEventListener('click',toggleControls);
      contentDocument.addEventListener('touchstart',onTouchStart,{passive:true});
      contentDocument.addEventListener('touchmove',onTouchMove,{passive:true});
      contentDocument.addEventListener('touchend',onTouchEnd,{passive:true});
+     contentDocument.addEventListener('touchcancel',onTouchCancel,{passive:true});
      contentDocument.addEventListener('keydown',onKeyDown);
      contentDocument.addEventListener('wheel',onWheel,{passive:false});
      contentDocument.addEventListener('pointerdown',onPointerDown);
      contentDocument.addEventListener('pointermove',onPointerMove,{passive:false});
      contentDocument.addEventListener('pointerup',onPointerUp);
      contentDocument.addEventListener('pointercancel',onPointerCancel);
-     contentDocument.documentElement.style.touchAction='pan-y';
-     if(contentDocument.body)contentDocument.body.style.touchAction='pan-y';
+     contentDocument.addEventListener('mouseup',onMouseUp);
+     const touchAction=highlightModeRef.current?'auto':'none';
+     contentDocument.documentElement.style.touchAction=touchAction;
+     if(contentDocument.body)contentDocument.body.style.touchAction=touchAction;
      let selectionTimer=0;
      const captureSelection=()=>{
+      if(!highlightModeRef.current)return;
       window.clearTimeout(selectionTimer);
       selectionTimer=window.setTimeout(()=>{
-       if(!active)return;
+       if(!active||!highlightModeRef.current)return;
        const selection=contentDocument.getSelection();
        if(!selection||selection.isCollapsed||!selection.toString().trim())return;
        try{
@@ -784,13 +907,13 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      selectionCaptureHandlers.set(contentDocument,captureSelection);
      contentDocuments.push(contentDocument);
      clickHandlers.set(contentDocument,toggleControls);
-     touchTapHandlers.set(contentDocument,{start:onTouchStart,move:onTouchMove,end:onTouchEnd});
+     touchTapHandlers.set(contentDocument,{start:onTouchStart,move:onTouchMove,end:onTouchEnd,cancel:onTouchCancel});
      keyHandlers.set(contentDocument,onKeyDown);
      wheelHandlers.set(contentDocument,onWheel);
-     pointerHandlers.set(contentDocument,{down:onPointerDown,move:onPointerMove,up:onPointerUp,cancel:onPointerCancel});
+     pointerHandlers.set(contentDocument,{down:onPointerDown,move:onPointerMove,up:onPointerUp,cancel:onPointerCancel,mouseUp:onMouseUp});
     });
     const onSelected=(epubCfi:string,contents:any)=>{
-     if(!active||!epubCfi)return;
+     if(!active||!highlightModeRef.current||!epubCfi)return;
      const contentDocument=contents.document as Document;
      const selection=contentDocument.getSelection();
      if(!selection||selection.isCollapsed||!selection.toString().trim())return;
@@ -801,6 +924,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
       epubCfi
      };
      pendingSelectionRef.current=pending;
+     epubSuppressClickUntilRef.current=Date.now()+500;
      setPendingSelection(pending);
      setControls(true);
      setShowSettings(false);
@@ -875,6 +999,11 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      rendition.off('relocated',onRelocated);
      rendition.off('selected',onSelected);
      window.removeEventListener('keydown',onWindowKey);
+     epubElement.removeEventListener('pointerdown',stagePointerDown);
+     epubElement.ownerDocument.removeEventListener('pointermove',documentPointerMove);
+     epubElement.ownerDocument.removeEventListener('pointerup',documentPointerUp);
+     epubElement.ownerDocument.removeEventListener('pointercancel',documentPointerCancel);
+     epubElement.ownerDocument.removeEventListener('mouseup',documentMouseUp);
      contentDocuments.forEach(contentDocument=>{
       const captureSelection=selectionCaptureHandlers.get(contentDocument);
       if(captureSelection){
@@ -889,6 +1018,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
        contentDocument.removeEventListener('touchstart',touchTap.start);
        contentDocument.removeEventListener('touchmove',touchTap.move);
        contentDocument.removeEventListener('touchend',touchTap.end);
+       contentDocument.removeEventListener('touchcancel',touchTap.cancel);
       }
       const onKeyDown=keyHandlers.get(contentDocument);
       if(onKeyDown)contentDocument.removeEventListener('keydown',onKeyDown);
@@ -900,6 +1030,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
        contentDocument.removeEventListener('pointermove',pointerEvents.move);
        contentDocument.removeEventListener('pointerup',pointerEvents.up);
        contentDocument.removeEventListener('pointercancel',pointerEvents.cancel);
+       contentDocument.removeEventListener('mouseup',pointerEvents.mouseUp);
       }
      });
      epubPointerRef.current?.surface?.destroy();
@@ -935,12 +1066,24 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    rendition.annotations.remove(note.epubCfi,'highlight');
    rendition.annotations.add('highlight',note.epubCfi,{},undefined,`quietleaf-highlight-${color}`,{
     fill:highlightColor(color),
-    'fill-opacity':'0.46',
+    'fill-opacity':'0.34',
     'mix-blend-mode':'normal'
    });
    appliedEpubAnnotationsRef.current.add(note.epubCfi);
   });
  },[book.format,epubRenditionReady,notes,readerLayout]);
+
+ useEffect(()=>{
+ if(book.format!=='EPUB'||!epubRenditionReady)return;
+ const action=highlightMode?'auto':'none';
+ const views=(renditionRef.current?.manager?.views?.all?.()||[]) as any[];
+ views.forEach(view=>{
+  const contentDocument=view.iframe?.contentDocument as Document|null|undefined;
+  if(!contentDocument)return;
+  contentDocument.documentElement.style.touchAction=action;
+  if(contentDocument.body)contentDocument.body.style.touchAction=action;
+ });
+ },[book.format,epubRenditionReady,highlightMode]);
 
  useEffect(()=>{
   if(renditionRef.current){
@@ -1091,8 +1234,21 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
  function clearPendingSelection(){
   pendingSelectionRef.current=null;
   setPendingSelection(null);
+  highlightModeRef.current=false;
+  setHighlightMode(false);
   selectedTextRef.current?.removeAllRanges();
   selectedTextRef.current=null;
+ }
+
+ function toggleHighlightMode(){
+  if(highlightModeRef.current){
+   clearPendingSelection();
+   return;
+  }
+  highlightModeRef.current=true;
+  setHighlightMode(true);
+  setControls(true);
+  setShowSettings(false);
  }
 
  function getEpubTurnPages(rendition:any,direction:EpubTurnDirection){
@@ -1142,11 +1298,16 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   rendition:any,
   surface:EpubTurnSurface|null,
   startProgress:number,
-  commit:boolean
+   commit:boolean,
+   startTilt=0
  ){
   try{
-   if(commit&&renditionRef.current===rendition)await Promise.resolve(rendition[direction]());
-   if(surface)await animateEpubTurn(surface,startProgress,commit?1:0);
+  if(commit&&renditionRef.current===rendition){
+   void Promise.resolve(rendition[direction]()).catch(()=>{
+    setError('This EPUB page could not be turned. Please try again.');
+   });
+  }
+   if(surface)await animateEpubTurn(surface,startProgress,commit?1:0,startTilt);
   }catch{
    setError('This EPUB page could not be turned. Please try again.');
   }finally{
@@ -1183,15 +1344,35 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   await completeEpubTurn(direction,rendition,surface,0,true);
  }
 
- function handleEpubPointerDown(event:PointerEvent,contentDocument:Document){
-  if((event.pointerType==='mouse'&&event.button!==0)||epubTurningRef.current||contentDocument.getSelection()?.toString().trim())return;
+ function getEpubPageContentDocument(){
+  const views=(renditionRef.current?.manager?.views?.all?.()||[]) as any[];
+  const sectionIndex=epubLocationRef.current?.sectionIndex;
+  const currentView=views.find(view=>view.section?.index===sectionIndex&&view.iframe?.contentDocument);
+  const view=currentView||views.find(item=>item.iframe?.contentDocument);
+  return view?.iframe?.contentDocument as Document|null|undefined;
+ }
+
+ function handleEpubPointerDown(
+  event:PointerEvent,
+  contentDocument:Document,
+  captureTarget:HTMLElement=contentDocument.documentElement,
+  allowHighlightMode=false,
+  allowExistingSelection=false
+ ){
+  if((highlightModeRef.current&&!allowHighlightMode)||(event.pointerType==='mouse'&&event.button!==0)||epubTurningRef.current||(!allowExistingSelection&&contentDocument.getSelection()?.toString().trim()))return false;
   const target=event.target as Element|null;
-  if(target?.closest('a,button,input,textarea,select,[contenteditable="true"]'))return;
+  if(target?.closest('a,button,input,textarea,select,[contenteditable="true"]'))return false;
   epubPointerRef.current={
    pointerId:event.pointerId,
+   pointerType:event.pointerType,
+   contentDocument,
+   captureTarget,
+   allowExistingSelection,
+   highlightModeStart:allowHighlightMode&&highlightModeRef.current,
    startX:event.clientX,
    startY:event.clientY,
    currentX:event.clientX,
+   currentY:event.clientY,
    startedAt:Date.now(),
    direction:null,
    active:false,
@@ -1202,24 +1383,30 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    progress:0,
    surface:null
   };
+  return true;
  }
 
- function handleEpubPointerMove(event:PointerEvent,contentDocument:Document){
+ function handleEpubPointerMove(event:PointerEvent){
   const gesture=epubPointerRef.current;
   if(!gesture||gesture.pointerId!==event.pointerId||gesture.finishing)return;
-  if(contentDocument.getSelection()?.toString().trim()){
-   epubPointerRef.current=null;
+  const contentDocument=gesture.contentDocument;
+  if(!gesture.allowExistingSelection&&contentDocument.getSelection()?.toString().trim()){
+   if(gesture.active){
+    finishEpubPointerAt(event.clientX,event.clientY,true);
+    setEpubTextSelection(contentDocument,true);
+   }else{
+    epubPointerRef.current=null;
+   }
    return;
   }
   gesture.currentX=event.clientX;
+  gesture.currentY=event.clientY;
   const dx=event.clientX-gesture.startX;
   const dy=event.clientY-gesture.startY;
   if(!gesture.active){
-   if(Math.max(Math.abs(dx),Math.abs(dy))<8)return;
-   if(Math.abs(dx)<=Math.abs(dy)){
-    epubPointerRef.current=null;
-    return;
-   }
+   const threshold=gesture.highlightModeStart?55:6;
+   const verticalRatio=gesture.highlightModeStart?1.3:.8;
+   if(Math.abs(dx)<threshold||Math.abs(dx)<Math.abs(dy)*verticalRatio)return;
    const direction=dx<0?'next':'prev';
    if((direction==='prev'&&epubBoundsRef.current.atStart)||(direction==='next'&&epubBoundsRef.current.atEnd)){
     epubPointerRef.current=null;
@@ -1227,7 +1414,11 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    }
    gesture.direction=direction;
    gesture.active=true;
-   contentDocument.documentElement.setPointerCapture(event.pointerId);
+   try{
+    gesture.captureTarget.setPointerCapture(event.pointerId);
+   }catch{
+    setSaveError('Pointer capture is unavailable; keep the pointer within the reader while turning the page.');
+   }
    epubTurningRef.current=true;
    setEpubTurning(true);
    clearPendingSelection();
@@ -1243,7 +1434,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
      }
     epubTurnSurfaceRef.current=surface;
     gesture.progress=getEpubDragProgress(gesture,surface);
-    surface?.setProgress(gesture.progress);
+    surface?.setProgress(gesture.progress,getEpubDragTilt(gesture,surface));
     if(gesture.released)finishEpubPointer(gesture);
    }).catch(()=>{
     gesture.preparationFailed=true;
@@ -1255,7 +1446,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   if(event.cancelable)event.preventDefault();
   if(contentDocument.getSelection()?.toString().trim())contentDocument.getSelection()?.removeAllRanges();
   gesture.progress=getEpubDragProgress(gesture,gesture.surface);
-  gesture.surface?.setProgress(gesture.progress);
+  gesture.surface?.setProgress(gesture.progress,getEpubDragTilt(gesture,gesture.surface));
  }
 
  function getEpubDragProgress(gesture:EpubPointerGesture,surface:EpubTurnSurface|null){
@@ -1263,24 +1454,36 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   return Math.max(0,Math.min(1,Math.abs(gesture.currentX-gesture.startX)/(0.9*width)));
  }
 
+ function getEpubDragTilt(gesture:EpubPointerGesture,surface:EpubTurnSurface|null){
+  const height=surface?.overlay.clientHeight||epubRef.current?.querySelector<HTMLElement>('.epub-container')?.clientHeight||1;
+  const limit=height*.2;
+  return Math.max(-limit,Math.min(limit,(gesture.currentY-gesture.startY)*.6));
+ }
+
  function handleEpubPointerUp(event:PointerEvent){
   const gesture=epubPointerRef.current;
   if(!gesture||gesture.pointerId!==event.pointerId)return;
   if(!gesture.active){epubPointerRef.current=null;return}
-  gesture.currentX=event.clientX;
-  gesture.progress=getEpubDragProgress(gesture,gesture.surface);
-  gesture.released=true;
-  epubSuppressClickUntilRef.current=Date.now()+500;
   if(event.cancelable)event.preventDefault();
-  finishEpubPointer(gesture);
+  finishEpubPointerAt(event.clientX,event.clientY);
  }
 
  function handleEpubPointerCancel(event:PointerEvent){
   const gesture=epubPointerRef.current;
   if(!gesture||gesture.pointerId!==event.pointerId)return;
   if(!gesture.active){epubPointerRef.current=null;return}
-  gesture.cancelled=true;
+  finishEpubPointerAt(gesture.currentX,gesture.currentY,true);
+ }
+
+ function finishEpubPointerAt(x:number,y:number,cancelled=false){
+  const gesture=epubPointerRef.current;
+  if(!gesture||!gesture.active||gesture.finishing)return;
+  gesture.currentX=x;
+  gesture.currentY=y;
+  gesture.progress=getEpubDragProgress(gesture,gesture.surface);
+  gesture.cancelled=cancelled;
   gesture.released=true;
+  epubSuppressClickUntilRef.current=Date.now()+500;
   finishEpubPointer(gesture);
  }
 
@@ -1299,7 +1502,7 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    setEpubTurning(false);
    return;
   }
-  void completeEpubTurn(gesture.direction,rendition,gesture.surface,gesture.progress,commit);
+  void completeEpubTurn(gesture.direction,rendition,gesture.surface,gesture.progress,commit,getEpubDragTilt(gesture,gesture.surface));
  }
 
  function setReadingScale(value:number,anchor?:{clientX:number;clientY:number}){
@@ -1318,8 +1521,12 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
 
  function handleReaderTap(event?:ReactMouseEvent<HTMLDivElement>){
   if(book.format==='PDF'&&Date.now()-lastPageSwipeAtRef.current<400)return;
-  if(book.format==='EPUB'&&pendingSelectionRef.current){
+  if(book.format==='EPUB'&&event&&Date.now()<epubSuppressClickUntilRef.current)return;
+  if(book.format==='EPUB'&&(highlightModeRef.current||pendingSelectionRef.current)){
    clearPendingSelection();
+   setControls(false);
+   setShowSettings(false);
+   lastTapRef.current=0;
    return;
   }
   if(window.getSelection()?.toString().trim())return;
@@ -1401,6 +1608,8 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    setNotes(current=>[...current,note]);
    pendingSelectionRef.current=null;
    setPendingSelection(null);
+   highlightModeRef.current=false;
+   setHighlightMode(false);
    setNoteText('');
    setShowNote(false);
    setSaveError('');
@@ -1439,7 +1648,12 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
   }
  }
 
- const readerBarsVisible=controls||!!pendingSelection;
+ function cancelNoteDialog(){
+  setShowNote(false);
+  if(noteKind==='highlight')clearPendingSelection();
+ }
+
+ const readerBarsVisible=controls||!!pendingSelection||highlightMode;
 
  function renderPdfPage(pageNumber:number,isVisible=true){
   const ratio=pdfPageRatios[pageNumber]||0.707;
@@ -1457,9 +1671,13 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
 
  return <div className={`reader-shell reader-${readerTheme} ${readerBarsVisible?'':'reader-controls-hidden'} ${transition==='push'?'screen-enter-push':''}`}>
   <header className="reader-top">
-   <button className="reader-back" aria-label="Back to library" onClick={()=>void closeReader()}><ChevronLeft/><span>Library</span></button>
-   <div className="reader-title"><strong>{book.title}</strong><small>{book.format==='EPUB'?`Page ${page} of ${pages||'—'}`:book.author||book.format}</small></div>
-   <div className="reader-actions">
+   <div className="reader-top-section reader-top-leading">
+    <button className="reader-back" aria-label="Back to library" onClick={()=>void closeReader()}><ChevronLeft/><span>Library</span></button>
+   </div>
+   <div className="reader-top-section reader-title-section">
+    <div className="reader-title"><strong>{book.title}</strong><small>{book.format==='EPUB'?`Page ${page} of ${pages||'—'}`:book.author||book.format}</small></div>
+   </div>
+   <div className="reader-top-section reader-actions">
     <button className="icon-button" aria-label="Bookmark this page" onClick={()=>{setNoteKind('bookmark');setNoteText('');setShowNote(true)}} title="Bookmark"><Bookmark/></button>
     <button className="icon-button" aria-label="Add a note to this page" onClick={()=>{setNoteKind('note');setNoteText('');setShowNote(true)}} title="Add page note"><StickyNote/></button>
     <button className="icon-button" onClick={()=>setShowSettings(!showSettings)} title="Reading settings"><Settings/></button>
@@ -1484,10 +1702,14 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
    </div>
   </div>}
   {pendingSelection&&<div className="selection-toolbar" aria-label="Highlight selected passage">
-   <span>Highlight</span>
+   <span>{highlightMode?'Choose a highlight color':'Highlight'}</span>
    <div className="highlight-swatches">{highlightPalette.map(color=><button type="button" key={color.id} aria-label={`Highlight ${color.label}`} title={color.label} style={{'--highlight-color':color.color} as CSSProperties&{'--highlight-color':string}} onClick={()=>void saveHighlight(color.id,false)}/>)}</div>
    <button type="button" className="selection-comment" onClick={()=>{setSelectedColor('yellow');setNoteKind('highlight');setNoteText('');setShowNote(true)}}><MessageSquare size={14}/> Add note</button>
-   <button type="button" className="selection-dismiss" aria-label="Dismiss selection" onClick={clearPendingSelection}><X size={15}/></button>
+   <button type="button" className="selection-dismiss" aria-label="Cancel highlight" title="Cancel highlight" onClick={clearPendingSelection}><X size={15}/></button>
+  </div>}
+  {highlightMode&&!pendingSelection&&<div className="selection-toolbar highlight-prompt" role="status">
+   <span>Select text to highlight</span>
+   <button type="button" className="selection-dismiss" aria-label="Cancel highlight" title="Cancel highlight" onClick={toggleHighlightMode}><X size={15}/></button>
   </div>}
   {saveError&&<div className="reader-save-warning" role="status">{saveError}</div>}
   {error?<div className="reader-error">{error}</div>:book.format==='PDF'?<div className={`pdf-stage ${readerLayout==='scroll'?'scroll-mode':'page-mode'}`} ref={pdfStageRef} onMouseUp={capturePdfSelection} onTouchEnd={capturePdfSelectionAfterTouch} onClick={handleReaderTap}>
@@ -1497,27 +1719,24 @@ export default function Reader({book,onClose,transition}:{book:Book;onClose:()=>
     </div>
    </Document>:<div className="reader-loading">Opening your book…</div>}
    {pdfPagesWithoutText.has(page)&&<div className="pdf-text-unavailable" role="status">No selectable text on this page. Offline OCR for image-only pages is not currently supported.</div>}
-  </div>:<div className="epub-stage epub-horizontal" id="epub-view" ref={epubRef} onClick={handleReaderTap}>
+  </div>:<div className={`epub-stage epub-horizontal ${highlightMode?'epub-highlight-mode':''}`} id="epub-view" ref={epubRef} onClick={handleReaderTap}>
    {!bookFile&&<div className="reader-loading">Opening your book…</div>}
    <div className="epub-turn-layer" ref={epubTurnLayerRef}/>
   </div>}
-  {book.format==='EPUB'&&<div className="epub-page-tap-zones">
-   <button type="button" className="epub-tap-zone epub-tap-zone-prev" aria-label="Previous page by left edge tap" aria-disabled={epubBounds.atStart} disabled={epubTurning} onClick={event=>{event.stopPropagation();turnEpub('prev',true)}}/>
-   <button type="button" className="epub-tap-zone epub-tap-zone-next" aria-label="Next page by right edge tap" aria-disabled={epubBounds.atEnd} disabled={epubTurning} onClick={event=>{event.stopPropagation();turnEpub('next',true)}}/>
-  </div>}
   {readerBarsVisible&&<footer className="reader-bottom" onClick={event=>event.stopPropagation()} onTouchStart={event=>event.stopPropagation()} onTouchMove={event=>event.stopPropagation()} onTouchEnd={event=>event.stopPropagation()}>
    {book.format==='PDF'?<>
-    {readerLayout==='pages'&&<button className="icon-button" disabled={page<=1} onClick={()=>turnPdfPage('prev')}><ChevronLeft/></button>}
-    <span>Page <input aria-label="Page number" type="number" min="1" max={pages||undefined} value={pageInput} onChange={e=>setPageInput(e.target.value)} onBlur={()=>goToPage(pageInput)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();goToPage(pageInput);e.currentTarget.blur()}}}/> of {pages||'—'}</span>
-    {readerLayout==='pages'&&<button className="icon-button" disabled={!!pages&&page>=pages} onClick={()=>turnPdfPage('next')}><ChevronRight/></button>}
+    {readerLayout==='pages'&&<button className="icon-button reader-bottom-section" aria-label="Previous page" disabled={page<=1} onClick={()=>turnPdfPage('prev')}><ChevronLeft/></button>}
+    <span className="reader-bottom-section reader-bottom-status">Page <input aria-label="Page number" type="number" min="1" max={pages||undefined} value={pageInput} onChange={e=>setPageInput(e.target.value)} onBlur={()=>goToPage(pageInput)} onKeyDown={e=>{if(e.key==='Enter'){e.preventDefault();goToPage(pageInput);e.currentTarget.blur()}}}/> of {pages||'—'}</span>
+    {readerLayout==='pages'&&<button className="icon-button reader-bottom-section" aria-label="Next page" disabled={!!pages&&page>=pages} onClick={()=>turnPdfPage('next')}><ChevronRight/></button>}
    </>:<>
-     <button className="icon-button" aria-label="Previous page" disabled={epubTurning||epubBounds.atStart} onClick={()=>turnEpub('prev')}><ChevronLeft/></button>
-     <span>{Math.round(epubProgress)}% read</span>
-     <button className="icon-button" aria-label="Next page" disabled={epubTurning||epubBounds.atEnd} onClick={()=>turnEpub('next')}><ChevronRight/></button>
+     <button className="icon-button reader-bottom-section" aria-label="Previous page" disabled={epubTurning||epubBounds.atStart} onClick={()=>turnEpub('prev')}><ChevronLeft/></button>
+     <span className="reader-bottom-section reader-bottom-status">{Math.round(epubProgress)}% read</span>
+     <button className="icon-button reader-bottom-section" aria-label="Next page" disabled={epubTurning||epubBounds.atEnd} onClick={()=>turnEpub('next')}><ChevronRight/></button>
    </>}
+   <button type="button" className={`icon-button reader-bottom-section reader-highlight-toggle ${highlightMode?'active':''}`} aria-label={highlightMode?'Cancel highlight mode':'Highlight text'} aria-pressed={highlightMode} title={highlightMode?'Cancel highlight mode':'Highlight text'} onClick={toggleHighlightMode}><PenLine/></button>
   </footer>}
-  {showNote&&<div className="modal-backdrop" onClick={()=>setShowNote(false)}><div className="note-modal" onClick={e=>e.stopPropagation()}>
-   <div className="modal-title"><strong>{noteKind==='bookmark'?'Save bookmark':noteKind==='highlight'?'Comment on highlight':'Add a page note'}</strong><button className="icon-button" aria-label="Close note dialog" onClick={()=>setShowNote(false)}>×</button></div>
+  {showNote&&<div className="modal-backdrop" onClick={cancelNoteDialog}><div className="note-modal" onClick={e=>e.stopPropagation()}>
+   <div className="modal-title"><strong>{noteKind==='bookmark'?'Save bookmark':noteKind==='highlight'?'Comment on highlight':'Add a page note'}</strong><button className="icon-button" aria-label="Close note dialog" onClick={cancelNoteDialog}>×</button></div>
    <p className="muted">{book.title} · Page/location {pendingSelection?.position||page}</p>
    {noteKind==='highlight'&&pendingSelection&&<blockquote className="selected-quote">{pendingSelection.label}</blockquote>}
    <textarea placeholder={noteKind==='bookmark'?'Add a thought (optional for bookmarks)…':noteKind==='highlight'?'Add a note about this passage…':'Write a note about this page…'} value={noteText} onChange={e=>setNoteText(e.target.value)}/>
